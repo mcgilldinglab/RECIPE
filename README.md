@@ -67,12 +67,27 @@ python scripts/run_smoke_demo.py \
 
 The smoke demo should finish in under 1 minute.
 
+## Tutorial
+
+A step-by-step notebook on the real HEK293T data, from the inputs to prediction with the pretrained model and to training and
+evaluating a held-out-protein model: [`RECIPE/tutorials/01_bulk_known_unknown.ipynb`](./RECIPE/tutorials/01_bulk_known_unknown.ipynb)
+(executed copy with all outputs: [`01_bulk_known_unknown.executed.ipynb`](./RECIPE/tutorials/01_bulk_known_unknown.executed.ipynb);
+guide: [`RECIPE/docs/tutorial.md`](./RECIPE/docs/tutorial.md)).
+
+## Reproducing the revised manuscript
+
+The exact scripts behind every figure of the revised manuscript, a figure–input–population–script index, replicate-level
+predictions with the limma code, and the software environment are in [`revision/`](./revision/README.md)
+(index: [`revision/FIGURE_INDEX.md`](./revision/FIGURE_INDEX.md)). Parameter choices: [`RECIPE/docs/parameter_selection.md`](./RECIPE/docs/parameter_selection.md).
+
 ## Documentation
 
 - Full package documentation: [`RECIPE/README.md`](./RECIPE/README.md)
 - Reproduction commands and explicit input data paths: [`RECIPE/docs/reproduction.md`](./RECIPE/docs/reproduction.md)
 - Data layout: [`RECIPE/docs/data.md`](./RECIPE/docs/data.md)
 - Benchmark wrappers: [`RECIPE/docs/benchmarks.md`](./RECIPE/docs/benchmarks.md)
+- Tutorial: [`RECIPE/docs/tutorial.md`](./RECIPE/docs/tutorial.md)
+- Revision reproduction: [`revision/README.md`](./revision/README.md)
 
 ## Contact
 

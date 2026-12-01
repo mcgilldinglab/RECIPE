@@ -10,7 +10,10 @@ The source package lives in `RECIPE/src/recipe`, while the GitHub repository kee
 
 installation
 data
+tutorial
 reproduction
+revision
+parameter_selection
 benchmarks
 script_index
 ```
