@@ -202,9 +202,11 @@ python scripts/run_module_d.py \
 ```
 
 To reproduce the archived scRibo-seq phase2 result named `seed7_npcs20_k7_all_labeled`,
-use the packaged preset. This uses the same settings as the original
-`codex_runs/shared_global_phase2_runner.py` run: seed 7, 20 expression PCs, KNN k=7,
-and best-checkpoint selection by `test_r2`.
+use the packaged preset. This uses the settings of the original
+`codex_runs/shared_global_phase2_runner.py` run (seed 7, 20 expression PCs, KNN k=7). The archived run
+chose its best checkpoint on the test genes; the preset chooses it on the validation genes (`val_r2`),
+because checkpoints and runs must never be selected on test data, so its numbers can differ slightly
+from the archived export.
 
 ```bash
 python scripts/run_module_d.py \
@@ -245,7 +247,9 @@ To reproduce the archived Module D scRNA-seq phase3 C10/SVEC plots, use the
 phase3 scatter preset with the archived phase23 output root. The following
 command recreates `svec_best_on_svec_test.pdf` and
 `svec_model_on_c10_test.pdf`; omit `--scrnaseq-reproduction-scenarios` to
-recreate all four C10/SVEC scatter plots.
+recreate all four C10/SVEC scatter plots. The run is the one with the pre-specified seed
+(`--scrnaseq-seed`, default 72, used for both conditions); the script no longer picks the run with the
+highest test R². Pass `--scrnaseq-c10-summary` / `--scrnaseq-svec-summary` to use other runs.
 
 ```bash
 python scripts/run_module_d.py \

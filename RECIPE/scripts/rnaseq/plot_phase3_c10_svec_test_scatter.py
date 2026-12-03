@@ -88,6 +88,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--seed", type=int, default=72, help="Pre-specified run seed used for both conditions (Figure 6d/e: 72).")
     parser.add_argument("--c10-summary", type=Path, default=None)
     parser.add_argument("--svec-summary", type=Path, default=None)
     parser.add_argument(
@@ -120,15 +121,12 @@ def resolve_device(device_name: str) -> torch.device:
     return torch.device(device_name)
 
 
-def select_best_phase3_summary(phase23_root: Path, condition: str) -> Path:
-    candidates: list[tuple[float, int, Path]] = []
-    for path in phase23_root.glob(f"{condition}/seed*/phase3/reports/phase3_nanospins_summary.json"):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        candidates.append((float(data["test_metrics"]["r2"]), int(data["seed"]), path))
-    if not candidates:
-        raise FileNotFoundError(f"No phase3 summaries found for {condition} under {phase23_root}")
-    candidates.sort(key=lambda item: (item[0], -item[1]), reverse=True)
-    return candidates[0][2]
+def phase3_summary_for_seed(phase23_root: Path, condition: str, seed: int) -> Path:
+    """Summary of the run with the given (pre-specified) seed. Runs are never chosen by their test performance."""
+    path = phase23_root / condition / f"seed{seed}" / "phase3" / "reports" / "phase3_nanospins_summary.json"
+    if not path.exists():
+        raise FileNotFoundError(f"No phase3 summary for {condition} seed {seed}: {path}")
+    return path
 
 
 def _summary_seed_dir(summary_path: Path) -> Path:
@@ -428,12 +426,12 @@ def run(args: argparse.Namespace) -> list[dict[str, object]]:
     c10_summary = (
         args.c10_summary.expanduser().resolve()
         if args.c10_summary is not None
-        else select_best_phase3_summary(phase23_root, "C10")
+        else phase3_summary_for_seed(phase23_root, "C10", args.seed)
     )
     svec_summary = (
         args.svec_summary.expanduser().resolve()
         if args.svec_summary is not None
-        else select_best_phase3_summary(phase23_root, "SVEC")
+        else phase3_summary_for_seed(phase23_root, "SVEC", args.seed)
     )
     device = resolve_device(str(args.device))
 

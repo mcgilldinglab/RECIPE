@@ -66,6 +66,14 @@ paths with symlinks. Another is to replace the prefixes in a scratch copy of `co
 `import recipe` in the research scripts loads the package from `/scratch/luyingsu/recipe/RECIPE/src`, which is this repository's
 `RECIPE/src`. The package is not copied here.
 
+### Exceptions: seed-selection steps removed (3 Dec 2026)
+
+Every model in the revision is run with pre-specified seeds; no step chooses a seed, run or checkpoint by its results. Accordingly
+two files differ from the copies that ran on the cluster: `code/scrna_t16/run_scrna_oldppi.sh` and `code/scrna_t16/job_scrna_oldppi.sh`
+(the former `pick` step chose the phase-0 seed with the best validation R² per condition; phase 0 now uses one seed, `P0_SEED`,
+default 0, for both conditions), and the ranking script of the single-cell runs was removed. Benchmarks use one fixed set of seeds
+for every method (stated in `FIGURE_INDEX.md`).
+
 ## Module naming: research scripts and package use opposite A/B labels
 
 | Manuscript | Package `RECIPE/` | Research scripts in `code/` |

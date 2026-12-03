@@ -6,9 +6,10 @@
 # of the other condition, so every cross-condition prediction collapsed (r ~ 0). The author's pipeline splits phase 2 by genes and
 # exports the hidden states of ALL cells with train_phase3_ensmusp_from_phase2hidden_unpaired.py --only-export-hidden.
 # Usage (from recipe/):  bash revision/server_b/code/scrna_t16/run_t16.sh phase0 COND SEED
-#                        bash revision/server_b/code/scrna_t16/run_t16.sh pick                 (choose phase 0 per condition)
 #                        bash revision/server_b/code/scrna_t16/run_t16.sh run COND SEED        (phases 1-3 for one run)
 #                        bash revision/server_b/code/scrna_t16/run_t16.sh eval SEED [SEED ...]
+# 3 Dec 2026 (revision): the 'pick' step (best phase-0 validation R2 among seeds 0/12/8/42, chosen per condition) was removed;
+# phase 0 uses one pre-specified seed for both conditions (env P0_SEED, default 0).
 set -euo pipefail
 R=${RECIPE_ROOT:-$PWD}
 P=$R/from_A_scRNA_knn_20261030
@@ -22,17 +23,13 @@ DEV=${DEV:-cuda:0}
 cd "$P"   # the author's scripts import each other from this folder
 
 case "$1" in
-phase0)  # phase 0 as README (bulk/pseudobulk, PPI graph); seeds 0 12 8 42 per condition
+phase0)  # phase 0 as README (bulk/pseudobulk, PPI graph); one pre-specified seed (P0_SEED, default 0) for both conditions
   C=$2; S=$3; out=$O/phase0/${C}_seed$S; test ! -e $out/summary.json
   python -u train_phase0_ensmusp_pseudobulk_raw_bulkprot.py --bundle-dir $P/data/ms_scbulk_bundle_8353_phase0 \
     --ppi-path $PPI --output-dir $out --seed $S --condition $C --device $DEV ;;
-pick)    # as the author: best phase-0 val R2 among seeds 0/12/8/42, per condition -> $O/phase0/selected_<COND>
-  for C in C10 SVEC; do
-    best=$(grep -o '"best_val_r2": [-0-9.e]*' $O/phase0/${C}_seed*/summary.json | sort -t: -k3 -g | tail -1 | cut -d: -f1)
-    ln -sfn "$(dirname $best)" $O/phase0/selected_$C; echo "$C -> $(dirname $best)"; done ;;
 run)     # phases 1+2, hidden-cache export (all cells), phase 3; k = 7, 20 PCs as in the figure runs
   C=$2; S=$3; d=$O/phase23/$C/seed$S; test ! -e $d/phase3/reports/phase3_nanospins_summary.json
-  p0=$O/phase0/selected_$C
+  p0=$O/phase0/${C}_seed${P0_SEED:-0}   # one pre-specified phase-0 seed for both conditions (no selection)
   python -u train_phase12_ensmusp_scRNA_bulkprot.py --bundle-dir $B --phase0-summary $p0/summary.json --phase0-model $p0/best_model.pth \
     --ppi-path $PPI --output-root $d/phase12 --device $DEV --seed $S --condition $C --phase2-k-neighbors 7 --phase2-n-pcs 20
   python -u train_phase3_ensmusp_from_phase2hidden_unpaired.py --bundle-dir $B \

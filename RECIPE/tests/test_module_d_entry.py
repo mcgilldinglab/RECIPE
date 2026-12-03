@@ -61,7 +61,7 @@ def test_scriboseq_seed7_preset_sets_phase2_reproduction_args(tmp_path):
     assert args.seed == 7
     assert args.phase2_n_neighbors == 7
     assert args.phase2_n_pcs == 20
-    assert args.phase2_selection_metric == "test_r2"
+    assert args.phase2_selection_metric == "val_r2"
     assert args.phase1_checkpoint == str(phase1_checkpoint)
     assert args.phase2_checkpoint == str(phase2_checkpoint)
 

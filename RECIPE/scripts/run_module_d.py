@@ -101,6 +101,9 @@ def _run_scrnaseq_reproduction(args: argparse.Namespace) -> dict[str, object]:
         if value is not None:
             forwarded.extend([option, str(Path(value).expanduser().resolve())])
 
+    if getattr(args, "scrnaseq_seed", None) is not None:
+        forwarded.extend(["--seed", str(args.scrnaseq_seed)])
+
     scenarios = _split_csv_arg(args.scrnaseq_reproduction_scenarios)
     if scenarios:
         forwarded.append("--scenarios")
@@ -234,6 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional SVEC phase3_nanospins_summary.json for scRNA-seq plot reproduction.",
     )
     parser.add_argument(
+        "--scrnaseq-seed",
+        type=int,
+        default=None,
+        help="Pre-specified run seed for the scRNA-seq C10/SVEC plots (default of the plot script: 72). Runs are never chosen by test performance.",
+    )
+    parser.add_argument(
         "--scrnaseq-reproduction-scenarios",
         default="",
         help="Comma-separated C10/SVEC plot scenarios to recreate; defaults to all four.",
@@ -249,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--phase2-n-pcs", type=int, default=50, help="Number of expression PCs for the phase2 cell graph.")
     parser.add_argument(
         "--phase2-selection-metric",
-        choices=("train_loss", "train_r2", "val_loss", "val_r2", "test_loss", "test_r2"),
+        choices=("train_loss", "train_r2", "val_loss", "val_r2"),
         default="val_r2",
         help="Metric used to select the best phase2 checkpoint.",
     )
@@ -293,7 +302,7 @@ def _apply_scriboseq_reproduction_preset(args: argparse.Namespace) -> None:
         args.seed = 7
         args.phase2_n_neighbors = 7
         args.phase2_n_pcs = 20
-        args.phase2_selection_metric = "test_r2"
+        args.phase2_selection_metric = "val_r2"  # revision: checkpoints are chosen on validation genes, never on test genes
 
         model_root = Path(args.model_root).expanduser().resolve() if args.model_root else MODEL_ROOT
         seed7_phase1 = model_root / "single_cell" / "seed7_phase1_pseudobulk_model.pth"

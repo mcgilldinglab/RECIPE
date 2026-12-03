@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--phase2-n-pcs", type=int, default=50)
     parser.add_argument(
         "--phase2-selection-metric",
-        choices=("train_loss", "train_r2", "val_loss", "val_r2", "test_loss", "test_r2"),
+        choices=("train_loss", "train_r2", "val_loss", "val_r2"),
         default="val_r2",
     )
     parser.add_argument("--rnaseq-phase0-args", default="", help="Shell-style args forwarded to scRNA-seq phase0.")

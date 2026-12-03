@@ -1269,7 +1269,7 @@ def run_single_cell_phase2(
     split_csv: str | Path | None = None,
     use_bundled_cell_embeddings: bool = False,
 ) -> dict[str, Any]:
-    allowed_selection_metrics = {"train_loss", "train_r2", "val_loss", "val_r2", "test_loss", "test_r2"}
+    allowed_selection_metrics = {"train_loss", "train_r2", "val_loss", "val_r2"}  # never select on test genes
     if selection_metric not in allowed_selection_metrics:
         raise ValueError(
             f"selection_metric must be one of {sorted(allowed_selection_metrics)}; got {selection_metric!r}."
