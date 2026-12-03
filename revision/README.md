@@ -115,6 +115,24 @@ Some scripts are copied because a wrapper or a copied script calls them, even th
 `gpu_t18_oldppi_orig_arr.sh`), `figs_v2/fig23_go_matchedN_ortho.py`, `figs_v2/fig7_panels_v9.py` and `rebuttal/s13a_knn_scold.py`.
 They are kept so that every wrapper is complete.
 
+## Single-cell analyses (Figure 6, Figure 7f, Supplementary Fig. S6)
+
+The single-cell chain was rerun after the audit found that its three phases (phase-0 bulk self-learning, stage-1 fine-tuning, stage-2
+per-cell gene–gene kNN graph) used three different gene splits and that stage 2 early-stopped on the test genes, so most "held-out"
+genes had been training labels. In the revision:
+
+* one gene split is used by all three phases and by every baseline: `RECIPE/data/splits/single_cell_split_rs{0,5,12,1105,1}.csv`
+  (3,044 train / 508 validation / 507 test genes; `code/round2/build_unified_sc_split.py`, env `SPLIT_SEED`);
+* stage 2 early-stops on the validation genes and keeps the best-validation weights (`code/round2/b2_fig6_chain_v4_usplit.py`); test genes
+  are evaluated once;
+* the single-cell baselines of the first submission were replaced: they did not predict held-out genes (see
+  `RECIPE/benchmarks/single_cell/README.md`). The new baselines (`code/round2/sc_percell_baselines.py`, `code/round2/sc_fair_baselines.py`;
+  package CLI `RECIPE/benchmarks/single_cell/run_single_cell_baselines.py`) use the same label, genes and split as RECIPE and are tuned on
+  the validation genes.
+
+Inputs that are not package data are in `inputs/single_cell/` (per-fraction pausing, ID mappings, the original Figure 6 notebook with the
+cell-cycle marker lists; the An et al. 2020 bulk proteomics table must be downloaded, see its README).
+
 ## Missing or not included
 
 * **MISSING:** `independent_ppi_validation` (imported inside `main()` of `v2_reruns/heldout_ppi_recovery_20261021/heldout_ppi_recovery.py`
@@ -125,7 +143,7 @@ They are kept so that every wrapper is complete.
 * Fig. 6 d/e: training runner and evaluation are in `code/scrna_t16/` (`run_scrna_oldppi.sh`, `job_scrna_oldppi.sh`,
   `eval_fig6de_pairs.py`) with the author's training scripts in `code/_external/from_A_scRNA_knn_20261030/`; the PDFs in the
   deliverable folder were copied from an identical earlier run, hence "pending" until regenerated.
-* Not included: the S6 a/b cell-cycle
-  scripts, the updated S7 seed set, and the S23 stability rerun. These panels are marked "pending" in `FIGURE_INDEX.md`.
+* Not included yet: the updated S7 seed set, the S23 stability rerun on the new single-cell chain, scTranslator on the new gene
+  splits, and the result tables of the five-split single-cell runs. These panels are marked "pending" in `FIGURE_INDEX.md`.
 * Files generated at run time are not shipped: `limma.R` in the results folders is written by `log2fc_concordance*.py` from an
   embedded string, and `supp_s23_cf_oldstyle_v3.py` writes its own `limma.R` the same way.

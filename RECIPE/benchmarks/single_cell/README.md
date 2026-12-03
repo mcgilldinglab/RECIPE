@@ -1,18 +1,55 @@
-# Single-Cell Benchmark Wrappers
+# Single-Cell Benchmarks
 
-This directory contains lightweight wrappers used for the single-cell RNA-seq benchmark comparisons.
-They do not include raw data, trained scTranslator checkpoints, or local result folders.
+Baselines for the single-cell Ribo-seq benchmark of the revised manuscript (Figure 7e/f and the single-cell analyses of Figure 6),
+evaluated exactly like RECIPE's single-cell module.
 
-## Inputs
+There is no single-cell protein measurement: every gene has one bulk protein value y = log2(protein / median + 1), which is the only
+label for RECIPE and for the baselines. All methods use RECIPE's gene split (train / validation / test genes), choose their settings on
+the validation genes and are evaluated once on the test genes, as the Pearson / Spearman / R2 between the reference-condition (Rich)
+cell mean of the prediction and y.
 
-Prepare these files before running the wrappers:
+## Gene splits
 
-- A gene-by-cell expression CSV. Identifier columns named `transcript_id`, `protein_id`, or `Unnamed: 0` are detected automatically; otherwise pass `--transcript-column`.
-- A protein mapping CSV with transcript IDs and protein target values.
-- A bulk reference CSV containing the protein target column used for alignment. The examples below use `NC3`; replace it with the target column in your table.
-- For scTranslator only: a local checkout of the upstream scTranslator repository and its pretrained checkpoint.
+The revised analyses use five gene splits (split seeds 0, 5, 12, 1105 and 1; 3,044 training / 508 validation / 507 test genes each),
+shipped as `RECIPE/data/splits/single_cell_split_rs<seed>.csv`, and the same rule (genes with y != 0; 25% held out; test = first half)
+for any other seed. The same split is used by every phase of RECIPE's single-cell chain (phase 0, fine-tuning and the per-cell graph),
+so the test genes are never a training label.
 
-Install the optional input-export dependencies with `python -m pip install -e ".[benchmarks]"` from the package root.
+## Baselines: `run_single_cell_baselines.py`
+
+- `--level percell` (main benchmark, like RECIPE): one sample = one (cell, gene) pair; the feature is the gene's log1p expression in
+  that cell; trained on reference cells x training genes with label y; predicts every cell x gene (`--save-matrix` writes the cells x
+  genes matrix in RECIPE's format, for cell-level tests such as deprivation vs Rich). SVM and KRR are fitted on a random subsample of
+  training rows (`--svm-rows`, `--krr-rows`).
+- `--level gene` (supplementary): one sample = one gene; features = the gene's log1p expression across all cells; one prediction per gene.
+- Methods: RF, XGBoost (`pip install xgboost`), SVM (RBF SVR), KRR (RBF), VanillaNN (MLP 256-64). A small grid per method is chosen by
+  validation-gene Pearson r, then run with every seed in `--seeds` (default 0 8 12 24 48).
+
+```bash
+python run_single_cell_baselines.py --method RF --level percell \
+  --expression-csv /path/to/sc11619genes422cell_normalized.csv --cell-meta-csv /path/to/cell_meta.csv \
+  --condition-column fraction --reference-condition Rich \
+  --protein-csv ../../data/pausing/cds_annotations.csv --protein-id-column transcript_id_x --protein-column NC3 \
+  --median-csv ../../data/bulk/human_reference.csv \
+  --split-csv ../../data/splits/single_cell_split_rs0.csv --seeds 0 8 12 24 48 --save-matrix --output-dir outputs/benchmarks/RF
+```
+
+Outputs: `<method>_<level>_tuning.csv`, `<method>_<level>_best_params.json`, `<method>_<level>_runs.csv` (train / val / test metrics per
+seed) and, with `--save-matrix`, `<method>_seed<s>.csv`. `run_benchmark_5_splits.sh` runs every method at both levels on the five splits
+(`DATA=/path/to/inputs OUT=outputs/benchmarks bash run_benchmark_5_splits.sh`); report the mean +- SD over splits and compare with
+RECIPE split by split.
+
+### Why the earlier KRR / VanillaNN wrappers were removed
+
+The wrappers of the first release did not measure prediction of held-out genes: the KRR wrapper was trained on the gene's own Ribo-seq
+signal instead of protein; in the VanillaNN wrapper the output units of test genes never received a gradient; and their split helper
+used its own gene universe with validation and test genes swapped relative to RECIPE, so the baseline test genes were not RECIPE's test
+genes. `run_single_cell_baselines.py` replaces both.
+
+## scTranslator
+
+`prepare_single_cell_sctranslator_data.py` and `run_sctranslator_chunked_inference.py` still use the split of `benchmark_utils.py`;
+they must be given RECIPE's split before scTranslator is compared with RECIPE.
 
 ## Export scTranslator Inputs
 
@@ -28,32 +65,7 @@ python prepare_single_cell_sctranslator_data.py \
   --output-dir outputs/benchmarks/sctranslator_inputs
 ```
 
-## KRR
-
-```bash
-python run_single_cell_kernel_ridge_benchmark.py \
-  --expression-csv /path/to/expression_normalized.csv \
-  --protein-map-csv /path/to/protein_map.csv \
-  --bulk-table-csv /path/to/human_reference.csv \
-  --protein-column NC3 \
-  --seed 12 \
-  --output-dir outputs/benchmarks/krr
-```
-
-## VanillaNN
-
-```bash
-python run_single_cell_vanillann_benchmark.py \
-  --expression-csv /path/to/expression_normalized.csv \
-  --protein-map-csv /path/to/protein_map.csv \
-  --bulk-table-csv /path/to/human_reference.csv \
-  --protein-column NC3 \
-  --seed 12 \
-  --device cuda:0 \
-  --output-dir outputs/benchmarks/vanillann
-```
-
-## scTranslator
+## scTranslator inference
 
 Use the upstream scTranslator fine-tuning command from its own repository, then evaluate chunked test files with:
 

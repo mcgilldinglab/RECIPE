@@ -51,8 +51,9 @@ nc3 = cds.drop_duplicates("tx").set_index("tx").NC3.reindex(genes).fillna(0).to_
 bulk = pd.read_csv(ROOT / "RECIPE/data/bulk/human_reference.csv")
 y_all = np.log2(nc3 / np.median(bulk.NC3.values) + 1)
 valid = np.where(nc3 != 0)[0]
-train_g, temp_g = train_test_split(valid, test_size=0.25, random_state=42)
-test_g, val_g = train_test_split(temp_g, test_size=0.5, random_state=42)
+SPLIT_SEED = int(_os.environ.get("SPLIT_SEED", "42"))  # gene split seed (3 Dec: default 42 = the notebook / unified split)
+train_g, temp_g = train_test_split(valid, test_size=0.25, random_state=SPLIT_SEED)
+test_g, val_g = train_test_split(temp_g, test_size=0.5, random_state=SPLIT_SEED)
 is_rich = (meta.fraction == "Rich").to_numpy()
 CELLS, NG = expn.shape[1], expn.shape[0]
 print(f"cells {CELLS} genes {NG} train/test/val {len(train_g)}/{len(test_g)}/{len(val_g)} rich {is_rich.sum()}", flush=True)
