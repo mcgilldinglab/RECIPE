@@ -16,6 +16,9 @@ from recipe.single_cell_rnaseq_workflow import (
     run_phase3 as run_scrnaseq_phase3,
 )
 from recipe.single_cell_riboseq_workflow import run_single_cell_transfer
+from recipe.single_cell_v2_workflow import run_single_cell_v2
+from recipe.config import SINGLE_CELL_TRANSFER_CONFIG, with_single_cell_input_paths
+from recipe.assets import DATA_ROOT
 from recipe.assets import MODEL_ROOT
 from recipe.utils import json_sanitize
 
@@ -277,6 +280,20 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help=argparse.SUPPRESS,
     )
+    v2 = parser.add_argument_group("scRibo-seq model v2 (default; see recipe.single_cell_v2)")
+    v2.add_argument("--scriboseq-model", choices=("v2", "legacy"), default="v2",
+                    help="v2: revised single-cell model (shared gene split, library-size input, within-condition cell graph, "
+                         "gene-level base, Ribo-seq deviation, optional translatome condition module); legacy: first-release phase 1/2.")
+    v2.add_argument("--split-csv", default=None, help="v2: one gene split CSV used by every phase (required for v2).")
+    v2.add_argument("--phase0-checkpoint", default=None, help="v2: trained phase-0 checkpoint on the same split (trained if omitted).")
+    v2.add_argument("--phase2-seeds", default="15", help="v2: comma-separated phase-2 seeds (one prediction per seed).")
+    v2.add_argument("--graph-seed", type=int, default=42, help="v2: random state of the PCA of the cell graph (the split seed).")
+    v2.add_argument("--deviation-lambda", type=float, default=1.0, help="v2: weight of the Ribo-seq deviation term (0 disables it).")
+    v2.add_argument("--translatome-csv", default=None,
+                    help="v2: processed perturbation translatome (scripts/prepare_translatome_an2020.py); enables the condition module.")
+    v2.add_argument("--cds-features-csv", default=None, help="v2: CDS codon features (default data/single_cell/gene_cds_features.csv).")
+    v2.add_argument("--condition-centring", choices=("all", "ribo"), default="all",
+                    help="v2: centring of perturbation conditions before the condition module.")
     parser.add_argument("--bulk-module-args", default="", help=argparse.SUPPRESS)
     parser.add_argument(
         "--phase1-rnaseq-pseudo-bulk-finetuning-args",
@@ -289,6 +306,35 @@ def build_parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     return parser
+
+
+def _run_scriboseq_v2(args: argparse.Namespace) -> dict:
+    if not args.split_csv:
+        raise ValueError("--split-csv is required for --scriboseq-model v2 (one gene split for every phase).")
+    out = Path(args.output_dir).expanduser().resolve()
+    phase0_ckpt = args.phase0_checkpoint
+    if phase0_ckpt is None:
+        run_single_cell_transfer(
+            output_dir=out, steps=("phase0",), seed=args.seed, device_name=args.device, train_phase0=True,
+            data_root=args.data_root, model_root=args.model_root, bulk_reference_csv=args.bulk_reference_csv,
+            transcript_order_csv=args.transcript_order_csv, sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv, cds_csv=args.cds_csv,
+            phase0_pause_csv=args.phase0_pause_csv, phase0_split_csv=args.split_csv,
+        )
+        phase0_ckpt = out / "phase0" / "phase0_bulk_self_learning_model.pth"
+    config = with_single_cell_input_paths(
+        SINGLE_CELL_TRANSFER_CONFIG, data_root=args.data_root, model_root=args.model_root, bulk_reference_csv=args.bulk_reference_csv,
+        sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv, cds_csv=args.cds_csv, phase1_pause_csv=args.phase1_pause_csv,
+        expression_csv=args.expression_csv, metadata_csv=args.metadata_csv,
+    )
+    data_root = Path(args.data_root) if args.data_root else DATA_ROOT
+    return run_single_cell_v2(
+        output_dir=out / "single_cell_v2", phase0_checkpoint=phase0_ckpt, split_csv=args.split_csv,
+        seeds=[int(s) for s in args.phase2_seeds.split(",") if s.strip()], config=config, device_name=args.device,
+        n_neighbors=args.phase2_n_neighbors, n_pcs=args.phase2_n_pcs, graph_seed=args.graph_seed, deviation_lambda=args.deviation_lambda,
+        translatome_csv=args.translatome_csv,
+        cds_features_csv=args.cds_features_csv or (data_root / "single_cell" / "gene_cds_features.csv"),
+        centring=args.condition_centring,
+    )
 
 
 def _apply_scriboseq_reproduction_preset(args: argparse.Namespace) -> None:
@@ -324,6 +370,9 @@ def main() -> None:
         print(json.dumps(json_sanitize(summary), indent=2, ensure_ascii=False, allow_nan=False))
         return
 
+    if args.scriboseq_model == "v2" and args.scriboseq_reproduction_preset is None:
+        print(json.dumps(json_sanitize(_run_scriboseq_v2(args)), indent=2, ensure_ascii=False, allow_nan=False))
+        return
     if steps == ("all",):
         steps = ("phase0", "phase1", "phase2")
     summary = run_single_cell_transfer(

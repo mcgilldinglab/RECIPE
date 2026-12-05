@@ -10,8 +10,8 @@ cell mean of the prediction and y.
 
 ## Gene splits
 
-The revised analyses use five gene splits (split seeds 0, 5, 12, 1105 and 1; 3,044 training / 508 validation / 507 test genes each),
-shipped as `RECIPE/data/splits/single_cell_split_rs<seed>.csv`, and the same rule (genes with y != 0; 25% held out; test = first half)
+The revised analyses use the gene splits shipped as `RECIPE/data/splits/single_cell_split_rs<seed>.csv` (split seeds 0, 1, 2, 5, 7, 8,
+9, 11, 12, 15, 16, 24, 42 and 1105; 3,044 training / 508 validation / 507 test genes each), and the same rule (genes with y != 0; 25% held out; test = first half)
 for any other seed. The same split is used by every phase of RECIPE's single-cell chain (phase 0, fine-tuning and the per-cell graph),
 so the test genes are never a training label.
 
@@ -22,7 +22,12 @@ so the test genes are never a training label.
   genes matrix in RECIPE's format, for cell-level tests such as deprivation vs Rich). SVM and KRR are fitted on a random subsample of
   training rows (`--svm-rows`, `--krr-rows`).
 - `--level gene` (supplementary): one sample = one gene; features = the gene's log1p expression across all cells; one prediction per gene.
-- Methods: RF, XGBoost (`pip install xgboost`), SVM (RBF SVR), KRR (RBF), VanillaNN (MLP 256-64). A small grid per method is chosen by
+- `--input-normalization libsize` (recommended; default of `run_benchmark_5_splits.sh`): give the raw count matrix
+  (`data/single_cell/expression_raw.csv`); each cell is library-size normalised and transformed as log2(x / m + 1), m = median over
+  the bulk-reference genes of the Rich pseudo-bulk. This is the input of RECIPE's revised single-cell model (`recipe.single_cell_v2`),
+  so RECIPE and the baselines see the same input. `log1p` (default of the script) keeps the first-release behaviour.
+- `--method NoModel`: no model; the per-cell input itself is the prediction (reference for what any model adds).
+- Methods: RF, XGBoost (`pip install xgboost`), SVM (RBF SVR), KRR (RBF), VanillaNN (MLP 256-64), NoModel. A small grid per method is chosen by
   validation-gene Pearson r, then run with every seed in `--seeds` (default 0 8 12 24 48).
 
 ```bash
@@ -35,8 +40,8 @@ python run_single_cell_baselines.py --method RF --level percell \
 ```
 
 Outputs: `<method>_<level>_tuning.csv`, `<method>_<level>_best_params.json`, `<method>_<level>_runs.csv` (train / val / test metrics per
-seed) and, with `--save-matrix`, `<method>_seed<s>.csv`. `run_benchmark_5_splits.sh` runs every method at both levels on the five splits
-(`DATA=/path/to/inputs OUT=outputs/benchmarks bash run_benchmark_5_splits.sh`); report the mean +- SD over splits and compare with
+seed) and, with `--save-matrix`, `<method>_seed<s>.csv`. `run_benchmark_5_splits.sh` runs every method at both levels on the chosen splits with the package data
+(`OUT=outputs/benchmarks SPLITS="0 5 12 1105 1" NORM=libsize bash run_benchmark_5_splits.sh`); report the mean +- SD over splits and compare with
 RECIPE split by split.
 
 ### Why the earlier KRR / VanillaNN wrappers were removed

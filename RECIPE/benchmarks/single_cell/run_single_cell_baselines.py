@@ -10,6 +10,10 @@ prediction and y.
     that cell; trained on reference-condition cells x train genes with label y; predicts every cell x gene (matrix can be saved and used
     for cell-level tests). SVM / KRR are fitted on a random subsample of training rows (--svm-rows / --krr-rows).
 --level gene (supplementary): one sample = one gene; features = the gene's log1p expression across all cells; one prediction per gene.
+--input-normalization libsize: instead of log1p of the given matrix, per-cell library-size normalisation of the (raw count) matrix and
+    log2(x / m + 1), m = median over the bulk-reference genes of the reference-condition pseudo-bulk: the input of RECIPE's revised
+    single-cell model (recipe.single_cell_v2), so that baselines and RECIPE see the same input. Use expression_raw.csv with it.
+--method NoModel: reference without a model; the prediction is the per-cell input itself (Pearson is scale invariant).
 
 Example (human scRibo-seq, RECIPE split file):
     python run_single_cell_baselines.py --method RF --level percell \
@@ -29,7 +33,7 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
-METHODS = ("RF", "XGBoost", "SVM", "KRR", "VanillaNN")
+METHODS = ("RF", "XGBoost", "SVM", "KRR", "VanillaNN", "NoModel")
 
 
 def parse():
@@ -47,6 +51,9 @@ def parse():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--split-csv", help="RECIPE split CSV (columns transcript_id, split in {train,val,test,unlabeled}), same gene order")
     g.add_argument("--split-seed", type=int, help="generate RECIPE's split: genes with y != 0, 25%% held out, then half test / half val")
+    p.add_argument("--input-normalization", choices=("log1p", "libsize"), default="log1p",
+                   help="log1p of the given matrix (default), or library-size normalisation + log2(x/m+1) as RECIPE v2 (raw counts input)")
+    p.add_argument("--reference-genes-csv", default=None, help="libsize: table with transcript_id of the bulk-reference genes (default: --median-csv)")
     p.add_argument("--seeds", type=int, nargs="+", default=[0, 8, 12, 24, 48])
     p.add_argument("--svm-rows", type=int, default=20000)
     p.add_argument("--krr-rows", type=int, default=8000)
@@ -84,7 +91,23 @@ def main():
     assert len(set(tr) & set(te)) == 0 and len(set(tr) & set(va)) == 0 and len(set(va) & set(te)) == 0
     log(a.method, a.level, "genes", len(genes), "cells", len(cells), "reference cells", int(ref.sum()), "train/val/test", len(tr), len(va), len(te))
 
-    X = np.log1p(np.clip(expn.to_numpy(np.float32), 0, None))  # genes x cells
+    if a.input_normalization == "libsize":
+        C = np.clip(expn.to_numpy(np.float64), 0, None); tot = C.sum(0); L = C / np.where(tot > 0, tot, 1.0) * np.median(tot[tot > 0])
+        refg = np.isin(np.asarray(genes), strip(pd.read_csv(a.reference_genes_csv or a.median_csv).transcript_id).to_numpy())
+        X = np.log2(L / float(np.median(L[refg][:, ref].mean(1))) + 1.0).astype(np.float32)  # genes x cells
+    else:
+        X = np.log1p(np.clip(expn.to_numpy(np.float32), 0, None))  # genes x cells
+
+    if a.method == "NoModel":  # no fitting: prediction = per-cell input
+        def metrics0(idx):
+            t, p_ = y[idx], X[idx][:, ref].mean(1); return {"pearson": pearsonr(t, p_)[0], "spearman": spearmanr(t, p_)[0], "r2": r2_score(t, p_)}
+        r = {"method": "NoModel", "level": a.level, "seed": -1, "input_normalization": a.input_normalization}
+        for nm, idx in (("train", tr), ("val", va), ("test", te)):
+            r.update({f"{nm}_{k}": v for k, v in metrics0(idx).items()})
+        pd.DataFrame([r]).to_csv(out / f"NoModel_{a.level}_runs.csv", index=False); log("NoModel", {k: round(v, 4) for k, v in r.items() if k.startswith("test_")})
+        if a.save_matrix:
+            pd.DataFrame(X.T, index=cells, columns=genes).to_csv(out / "NoModel_seed0.csv", float_format="%.5f")
+        return
 
     if a.level == "percell":
         def rows(g_idx, c_idx):
@@ -161,7 +184,7 @@ def main():
 
     res = []
     for s in a.seeds:
-        m = fit(best, s); r = {"method": a.method, "level": a.level, "seed": s, **best}
+        m = fit(best, s); r = {"method": a.method, "level": a.level, "seed": s, "input_normalization": a.input_normalization, **best}
         for nm, idx in (("train", tr), ("val", va), ("test", te)):
             r.update({f"{nm}_{k}": v for k, v in metrics(idx, predict_genes(m, idx)).items()})
         res.append(r); log("seed", s, {k: round(v, 4) for k, v in r.items() if k.startswith("test_")})
