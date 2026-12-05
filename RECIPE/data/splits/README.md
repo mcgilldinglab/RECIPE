@@ -26,7 +26,7 @@ python scripts/build_training_splits.py
 - `single_cell_self_learning_seed*.csv`: 11,619-node single-cell transfer/self-learning splits.
 - `single_cell_module_a_seed42.csv`: single-cell Module A fine-tuning split with 60% train, 20% validation, and 20% test among labeled nodes.
 - `single_cell_graph_seed42.csv`: single-cell graph training split with 75% train, 12.5% validation, and 12.5% test among labeled nodes.
-- `single_cell_split_rs{0,5,12,1105,1}.csv` and `single_cell_split_rs42.csv`: gene splits of the revised single-cell analyses
+- `single_cell_split_rs{0,1,2,5,7,8,9,11,12,15,16,24,1105}.csv` and `single_cell_split_rs42.csv`: gene splits of the revised single-cell analyses
   (11,619 nodes; 3,044 train / 508 validation / 507 test genes with a bulk protein value; split seed in the file name). One split is
   used by every phase of the single-cell chain (phase 0, fine-tuning, per-cell graph) and by the single-cell baselines
   (`benchmarks/single_cell/run_single_cell_baselines.py`), so test genes are never a training label. The revision reports the five

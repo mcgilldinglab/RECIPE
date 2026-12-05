@@ -12,6 +12,7 @@ threshold τ = 3.3 (see `docs/parameter_selection.md`). Files are produced by `s
 | `human_kd2_pause.csv` | HEK293T DDX20 knockdown (KD), Ribo-seq replicate 2 | provided for completeness |
 | `human_scribo_pause.csv` | HEK293T single-cell Ribo-seq | single-cell module |
 | `fraction_rich_pause.csv` | HEK293T single-cell Ribo-seq, Rich fraction | single-cell module, phase 1 |
+| `fraction_arg3h_pause.csv`, `fraction_arg6h_pause.csv`, `fraction_leu3h_pause.csv`, `fraction_leu6h_pause.csv` | HEK293T single-cell Ribo-seq, pseudo-bulk of the Arg / Leu withdrawal fractions (3 h, 6 h) | single-cell module v2: per-condition pausing of the cell encoding |
 
 The bulk modules do not read these files: their pausing counts are the `High_Pause_Counts*` columns of
 `data/bulk/<species>_reference.csv`.

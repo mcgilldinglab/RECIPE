@@ -284,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     v2.add_argument("--scriboseq-model", choices=("v2", "legacy"), default="v2",
                     help="v2: revised single-cell model (shared gene split, library-size input, within-condition cell graph, "
                          "gene-level base, Ribo-seq deviation, optional translatome condition module); legacy: first-release phase 1/2.")
-    v2.add_argument("--split-csv", default=None, help="v2: one gene split CSV used by every phase (required for v2).")
+    v2.add_argument("--split-csv", default=None, help="v2: one gene split CSV used by every phase (default data/splits/single_cell_split_rs42.csv).")
     v2.add_argument("--phase0-checkpoint", default=None, help="v2: trained phase-0 checkpoint on the same split (trained if omitted).")
     v2.add_argument("--phase2-seeds", default="15", help="v2: comma-separated phase-2 seeds (one prediction per seed).")
     v2.add_argument("--graph-seed", type=int, default=42, help="v2: random state of the PCA of the cell graph (the split seed).")
@@ -309,8 +309,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_scriboseq_v2(args: argparse.Namespace) -> dict:
-    if not args.split_csv:
-        raise ValueError("--split-csv is required for --scriboseq-model v2 (one gene split for every phase).")
+    data_root = Path(args.data_root) if args.data_root else DATA_ROOT
+    if not args.split_csv:  # one gene split for every phase; default: the shipped split with seed 42
+        args.split_csv = str(data_root / "splits" / "single_cell_split_rs42.csv")
+        print(f"[SC-v2] --split-csv not given, using {args.split_csv}")
     out = Path(args.output_dir).expanduser().resolve()
     phase0_ckpt = args.phase0_checkpoint
     if phase0_ckpt is None:
@@ -326,7 +328,6 @@ def _run_scriboseq_v2(args: argparse.Namespace) -> dict:
         sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv, cds_csv=args.cds_csv, phase1_pause_csv=args.phase1_pause_csv,
         expression_csv=args.expression_csv, metadata_csv=args.metadata_csv,
     )
-    data_root = Path(args.data_root) if args.data_root else DATA_ROOT
     return run_single_cell_v2(
         output_dir=out / "single_cell_v2", phase0_checkpoint=phase0_ckpt, split_csv=args.split_csv,
         seeds=[int(s) for s in args.phase2_seeds.split(",") if s.strip()], config=config, device_name=args.device,

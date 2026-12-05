@@ -193,13 +193,45 @@ Module D uses a single entry script with two assay options:
 - `--assay scriboseq`: use scRibo-seq input to predict single-cell protein abundance.
 - `--assay scrnaseq`: use scRNA-seq input to predict single-cell protein abundance.
 
+#### scRibo-seq: revised model (default, `--scriboseq-model v2`)
+
+One gene split (`--split-csv`, default `data/splits/single_cell_split_rs42.csv`) is used by every phase, so the test genes are never a
+training label. Phase 0 is trained on that split (or loaded with `--phase0-checkpoint`), fine-tuned on the control (Rich) pseudo-bulk,
+and phase 2 combines a gene-level base (OLS on the training genes), GraphSAGE on a within-condition cell-cell graph and each cell's
+smoothed Ribo-seq deviation (`recipe/single_cell_v2.py` documents every step). Per-cell input: library-size normalisation and
+log2(x / m + 1), m = median of the Rich pseudo-bulk over the bulk-reference genes. Pausing is taken per condition
+(`data/pausing/fraction_<condition>_pause.csv`). Use the split seed as `--seed` (phase 0) and `--graph-seed`.
+
 ```bash
 python scripts/run_module_d.py \
   --assay scriboseq \
+  --split-csv "${DATA_ROOT}/splits/single_cell_split_rs42.csv" --seed 42 --graph-seed 42 \
+  --phase2-seeds 15,0,8,12,24,48,7,6,123,42 \
   --data-root "${DATA_ROOT}" \
   --model-root "${MODEL_ROOT}" \
   --output-dir "${OUTPUT_ROOT}/module_d_single_cell"
 ```
+
+Optional condition module for perturbations with a bulk translatome (amino-acid withdrawal, An et al. 2020 AHA translatome): prepare
+the table once, then pass it. The module is a ridge regression fitted on the training genes only; the proteins of the downstream
+tests (YBX1, PDCD5, CYC1, POMP and the 50 strongest decreases per amino acid) are held out of its targets. Outputs for the Arg3h /
+Leu3h cells then describe translational output (synthesis), the quantity of the translatome.
+
+```bash
+python scripts/prepare_translatome_an2020.py   # writes data/single_cell/translatome_an2020.csv
+python scripts/run_module_d.py --assay scriboseq --split-csv "${DATA_ROOT}/splits/single_cell_split_rs42.csv" --seed 42 \
+  --translatome-csv "${DATA_ROOT}/single_cell/translatome_an2020.csv" --condition-centring all \
+  --data-root "${DATA_ROOT}" --model-root "${MODEL_ROOT}" --output-dir "${OUTPUT_ROOT}/module_d_single_cell"
+```
+
+Expected key outputs (`${OUTPUT_ROOT}/module_d_single_cell/`): `phase0/phase0_bulk_self_learning_model.pth`,
+`single_cell_v2/phase1_finetuned.pth`, `single_cell_v2/prediction_seed<s>.csv` (cells x genes, log2(protein / median + 1)),
+`single_cell_v2/prediction_condition_seed<s>.csv` (with the condition module) and `single_cell_v2/single_cell_v2_summary.json`
+(split sizes, fine-tuning, gene-level base, cell graph, per-seed validation / test R^2, between-cell variance share, held-out proteins).
+On split 42 this reproduces the revision analyses (held-out-gene r of the Rich pseudo-bulk 0.74; cell x gene r with the analysis
+matrices 0.97-1.00). The first-release model is still available with `--scriboseq-model legacy` and is used by the preset below.
+
+#### scRibo-seq: first-release model (`--scriboseq-model legacy`)
 
 To reproduce the archived scRibo-seq phase2 result named `seed7_npcs20_k7_all_labeled`,
 use the packaged preset. This uses the settings of the original

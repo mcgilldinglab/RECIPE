@@ -223,7 +223,7 @@ Module C writes:
 
 When Module C is run with `--skip-candidate-inference`, `candidate_edges.csv` is an empty placeholder and `known_edge_scores.csv` plus `summary.json` are the quick reproducibility outputs.
 
-Module D has two assay branches. With `--assay scriboseq`, it uses scRibo-seq input to predict single-cell protein abundance; `--use-bundled-cell-embeddings` makes the bundled cell embeddings and outputs available without recomputing them. With `--assay scrnaseq`, it uses scRNA-seq input to predict single-cell protein abundance and writes the nanoSPINS model as `phase3/models/phase3_nanospins_best.pth`.
+Module D has two assay branches. With `--assay scriboseq`, it uses scRibo-seq input to predict single-cell protein abundance; by default it runs the revised model (`--scriboseq-model v2`: one gene split for every phase, library-size-normalised input, within-condition cell graph, gene-level base and Ribo-seq deviation, optional translatome condition module; see `docs/reproduction.md` and `src/recipe/single_cell_v2.py`), and `--scriboseq-model legacy` runs the first-release model, for which `--use-bundled-cell-embeddings` makes the bundled cell embeddings and outputs available without recomputing them. With `--assay scrnaseq`, it uses scRNA-seq input to predict single-cell protein abundance and writes the nanoSPINS model as `phase3/models/phase3_nanospins_best.pth`.
 
 ## Running On Your Own Data
 
