@@ -107,6 +107,14 @@ def test_apply_condition_module_keeps_control_and_applies_shift():
     assert (down[FRACTIONS == "Arg3h"] <= out[FRACTIONS == "Arg3h"] + 1e-6).all()
 
 
+def test_conditions_without_shift_are_unchanged():
+    fr = np.array(["Rich"] * 6 + ["Arg3h"] * 6 + ["Arg6h"] * 6)
+    pred = np.abs(RNG.normal(size=(18, 10))).astype(np.float32) + 5.0
+    out = apply_condition_module(pred, fr, {"Arg3h": np.full(10, -1.0)}, centring="all")
+    assert np.allclose(out[fr == "Arg6h"], pred[fr == "Arg6h"]) and np.allclose(out[fr == "Rich"], pred[fr == "Rich"])
+    assert not np.allclose(out[fr == "Arg3h"], pred[fr == "Arg3h"])
+
+
 def test_cds_codon_features():
     f = cds_codon_features({"g0": "ATGCGTCTGAAA", "g1": "ATGTAA"}, ["g0", "g1", "g2"])
     assert np.isclose(f.loc["g0", "arg_frac"], 0.25) and np.isclose(f.loc["g0", "leu_frac"], 0.25)

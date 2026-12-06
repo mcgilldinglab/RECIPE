@@ -149,6 +149,9 @@ def run_single_cell_v2(
         feats = condition_features(cds.reindex(genes), per_cell.to_numpy(), fractions, fraction_pause, list(condition_map))
         aa_shifts, cm_info = fit_condition_module(feats, targets_by_aa, split[0], ppi)
         shifts = {cond: aa_shifts[aa] for cond, aa in condition_map.items()}
+        # predicted change of translational output (log2, condition vs control) per gene, kept separate from the abundance prediction
+        pd.DataFrame({f"log2_translational_change_{c}": s for c, s in shifts.items()}, index=genes).to_csv(
+            output_dir / "condition_shift.csv", float_format="%.6g")
 
     runs = []
     for seed in seeds:
@@ -167,6 +170,14 @@ def run_single_cell_v2(
                "input_scale_m": scale, "finetune": ft_info, "gene_base": base_info, "cell_graph": {"n_neighbors": n_neighbors,
                "n_pcs": n_pcs, "within_condition": True, "directed_edges": int(edge_index.shape[1])},
                "deviation_lambda": deviation_lambda, "runs": runs, "condition_module": cm_info, "centring": centring if shifts else None,
-               "held_out_from_condition_targets": held}
+               "held_out_from_condition_targets": held,
+               "output_quantities": {
+                   "prediction_seed<s>.csv": "all cells: log2(protein abundance / median + 1), trained on the control bulk proteome",
+                   "prediction_condition_seed<s>.csv": (
+                       "control cells and conditions without a translatome: as prediction_seed<s>.csv; cells of "
+                       f"{sorted(shifts) if shifts else []}: control-centred prediction scaled by the predicted change of "
+                       "translational output (translatome-trained), i.e. translational output, not steady-state abundance"),
+                   "condition_shift.csv": "per gene: predicted log2 change of translational output, condition vs control"},
+               "conditions_without_condition_module": sorted(set(pd.unique(fractions)) - set(shifts or {}) - {control_label})}
     save_json(output_dir / "single_cell_v2_summary.json", summary)
     return summary

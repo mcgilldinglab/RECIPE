@@ -461,26 +461,21 @@ def fit_condition_module(features: pd.DataFrame, targets: dict[str, np.ndarray],
 
 def apply_condition_module(prediction: np.ndarray, fractions: np.ndarray, shifts: dict[str, np.ndarray], centring: str = "all",
                            smoothed_input: np.ndarray | None = None, control: str = "Rich") -> np.ndarray:
-    """Centre the non-control conditions (``all``: prediction; ``ribo``: Ribo-seq deviation, needs ``smoothed_input`` and lambda 1),
-    then multiply the protein-scale prediction of each condition with a shift by 2**shift. Control cells are unchanged."""
+    """For each condition WITH a shift (i.e. with a translatome): centre it on the control (``all``: prediction; ``ribo``: Ribo-seq
+    deviation, needs ``smoothed_input`` and lambda 1), then multiply its protein-scale prediction by 2**shift. Control cells and the
+    cells of conditions without a shift (e.g. 6 h withdrawal, no translatome) are returned unchanged."""
     out = np.asarray(prediction, dtype=np.float64).copy()
     rich = fractions == control
-    if centring == "all":
-        ref = out[rich].mean(0)
-        for f in pd.unique(fractions):
-            if f != control:
-                m = fractions == f
-                out[m] -= (out[m].mean(0) - ref)[None, :]
-    elif centring == "ribo":
-        if smoothed_input is None:
-            raise ValueError("centring='ribo' needs the smoothed per-cell input")
-        ref = smoothed_input[rich].mean(0)
-        for f in pd.unique(fractions):
-            if f != control:
-                m = fractions == f
-                out[m] -= (smoothed_input[m].mean(0) - ref)[None, :]
-    else:
+    if centring not in ("all", "ribo"):
         raise ValueError(f"unknown centring {centring!r}")
+    if centring == "ribo" and smoothed_input is None:
+        raise ValueError("centring='ribo' needs the smoothed per-cell input")
+    ref = out[rich].mean(0) if centring == "all" else smoothed_input[rich].mean(0)
+    for f in shifts:
+        if f == control:
+            continue
+        m = fractions == f
+        out[m] -= ((out[m].mean(0) if centring == "all" else smoothed_input[m].mean(0)) - ref)[None, :]
     for cond, shift in shifts.items():
         m = fractions == cond
         out[m] = np.log2(np.maximum(np.exp2(out[m]) - 1.0, 0.0) * np.exp2(shift)[None, :] + 1.0)

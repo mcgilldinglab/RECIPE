@@ -215,7 +215,10 @@ python scripts/run_module_d.py \
 Optional condition module for perturbations with a bulk translatome (amino-acid withdrawal, An et al. 2020 AHA translatome): prepare
 the table once, then pass it. The module is a ridge regression fitted on the training genes only; the proteins of the downstream
 tests (YBX1, PDCD5, CYC1, POMP and the 50 strongest decreases per amino acid) are held out of its targets. Outputs for the Arg3h /
-Leu3h cells then describe translational output (synthesis), the quantity of the translatome.
+Leu3h cells then describe translational output (synthesis), the quantity of the translatome; control cells and conditions without
+a translatome (Arg6h, Leu6h) keep the abundance prediction unchanged. `single_cell_v2/condition_shift.csv` holds the predicted log2
+change of translational output per gene separately, and `single_cell_v2_summary.json` (`output_quantities`) states which quantity
+each output contains.
 
 ```bash
 python scripts/prepare_translatome_an2020.py   # writes data/single_cell/translatome_an2020.csv
