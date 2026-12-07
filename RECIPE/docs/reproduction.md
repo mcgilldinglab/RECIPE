@@ -161,7 +161,7 @@ in the same way and a warning is printed.
 Inputs passed explicitly:
 
 - `${MODEL_ROOT}/bulk/mouse_known_seed7.pth` or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth`
-- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used.
+- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used. This default is the first-release (concatenation) classifier; the classifiers trained with the revised procedure are `${MODEL_ROOT}/ppi/{human,mouse}_edge_classifier_add.pth` (pass with `--edge-checkpoint-path`; see `models/README.md`).
 - `${DATA_ROOT}/bulk/mouse_reference.csv`
 - `${DATA_ROOT}/bulk/mouse_sequence_known.npy`
 - `${DATA_ROOT}/networks/mouse_ppi_known.csv`
@@ -186,7 +186,7 @@ python scripts/run_module_c.py \
 
 For the human PPI run, use `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv`, `${MODEL_ROOT}/bulk/human_known_seed12.pth`, and `${MODEL_ROOT}/ppi/human_edge_classifier.pth`. The first release used the strict network `human_ppi_known.csv` with `bulk/human_known_seed12_strictppi.pth` and `ppi/human_edge_classifier_strictppi.pth`.
 
-The command above is the quick checkpoint-based review run. It scores the input interactions (and reports the removed ones) and writes the node embeddings, but it does not scan all possible gene pairs. To generate the added interactions, remove `--skip-candidate-inference` (about 29 million mouse pairs; a few minutes on one CPU). To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
+The command above is the quick checkpoint-based review run. It scores the input interactions (and reports the removed ones) and writes the node embeddings, but it does not scan all possible gene pairs. To generate the added interactions, remove `--skip-candidate-inference` (about 29 million mouse pairs; a few minutes on one CPU; with `--train-edge-classifier`, training plus the scan took about 4 minutes on one CPU for the 2.07 million human input interactions). To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
 
 Expected files:
 
