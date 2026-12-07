@@ -10,7 +10,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
-from .assets import BULK_DATA_DIR, NETWORK_DATA_DIR, PAUSING_DATA_DIR, SINGLE_CELL_DATA_DIR, SOURCE_DATA_ROOT
+from .assets import BULK_DATA_DIR, DATA_ROOT, NETWORK_DATA_DIR, PAUSING_DATA_DIR, SINGLE_CELL_DATA_DIR, SOURCE_DATA_ROOT
 from .bulk_regression import load_bulk_dataframe
 from .config import get_bulk_task_config
 from .utils import ensure_parent_dir, save_json

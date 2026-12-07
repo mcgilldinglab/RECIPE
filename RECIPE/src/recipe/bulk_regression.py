@@ -83,6 +83,21 @@ def _scale_values(
     raise ValueError(f"Unsupported scale method: {method}")
 
 
+def inverse_scale_values(values: np.ndarray, scaling: dict[str, Any]) -> np.ndarray:
+    """Map values from the model (scaled) space back to the original space of a column (inverse of _scale_values)."""
+    values = np.asarray(values, dtype=np.float64)
+    method = scaling.get("method")
+    if method == "log_median":
+        return (np.power(2.0, values) - 1.0) * float(scaling["reference_median"])
+    if method == "standard":
+        return values * float(scaling["scale"]) + float(scaling["mean"])
+    if method == "maxabs":
+        return values * float(scaling["max_abs"])
+    if method == "none":
+        return values
+    raise ValueError(f"Unsupported scale method: {method}")
+
+
 def build_bulk_graph_from_dataframe(
     bulk_df: pd.DataFrame,
     condition: BulkConditionSpec,

@@ -90,11 +90,25 @@ def load_ppi_matrix(ppi_path: Union[str, Path]) -> sp.coo_matrix:
     if path.suffix.lower() == ".npz":
         matrix = sp.load_npz(path).tocoo().astype(np.float32)
     elif path.suffix.lower() == ".csv":
-        frame = pd.read_csv(path)
+        # The bundled matrices have a header row of column indices (0, 1, ..., n-1, as written by pandas); a matrix may
+        # also be written without a header. A non-numeric first row or a first row 0, 1, ..., n-1 is a header; any other
+        # numeric first row is the first matrix row.
+        with path.open() as handle:
+            first_fields = handle.readline().strip().split(",")
         try:
-            values = frame.to_numpy(dtype=np.float32)
+            [float(field) for field in first_fields]
+            first_row_numeric = True
+        except ValueError:
+            first_row_numeric = False
+        try:
+            frame = pd.read_csv(path, header=None, skiprows=0 if first_row_numeric else 1, dtype=np.float32)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"PPI CSV must contain only numeric matrix values: {path}") from exc
+        if first_row_numeric and frame.shape[0] > 0:
+            is_index_row = np.array_equal(frame.iloc[0].to_numpy(), np.arange(frame.shape[1], dtype=np.float32))
+            if is_index_row:
+                frame = frame.iloc[1:]
+        values = frame.to_numpy(dtype=np.float32)
         matrix = sp.coo_matrix(values)
     else:
         raise ValueError(f"Unsupported PPI format '{path.suffix}'; use a numeric CSV or SciPy sparse NPZ file.")
