@@ -331,11 +331,17 @@ def draw_negative_pairs(
     count = int(count)
     if count <= 0:
         return np.empty((0, 2), dtype=np.int64)
-    available = num_nodes * (num_nodes - 1) // 2 - int(np.unique(known_codes).size)
-    if available <= 0 or (unique and available < count):
-        raise ValueError(
-            f"Cannot draw {count} negative pairs: only {max(available, 0)} non-interacting pairs among {num_nodes} nodes."
-        )
+    total = num_nodes * (num_nodes - 1) // 2
+    # Counting the distinct known pairs is O(E); skip it in the per-batch training draws (unique=False), where it is
+    # only needed when the known pairs could cover every pair.
+    if unique or known_codes.size >= total:
+        distinct = int(known_codes.size and 1 + np.count_nonzero(known_codes[1:] != known_codes[:-1]))
+        available = total - distinct
+        if available <= 0 or (unique and available < count):
+            raise ValueError(
+                f"Cannot draw {count} negative pairs: only {max(available, 0)} non-interacting pairs among "
+                f"{num_nodes} nodes."
+            )
 
     collected = np.empty((0, 2), dtype=np.int64)
     collected_codes = np.empty(0, dtype=np.int64)
