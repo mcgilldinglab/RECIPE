@@ -11,6 +11,9 @@ The local tested environment is the `pyg` conda environment:
 - PyTorch Geometric `2.5.3`
 - `numpy 1.24.3`, `pandas 2.0.3`, `pysam 0.22.1`, `scipy 1.10.1`, `scikit-learn 1.3.2`
 
+Revised manuscript and current package tests: Python `3.11.5`, PyTorch `2.14.1`, PyTorch Geometric `2.7.0`; exact versions of
+every dependency are in `requirements-pinned.txt` (`python -m pip install -r requirements-pinned.txt`).
+
 ## Requirements
 
 - Python `>=3.8`

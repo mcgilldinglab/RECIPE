@@ -146,7 +146,17 @@ The human unknown-protein run uses `human_reference.csv`, `human_sequence_unknow
 
 ### Module C: PPI Refinement
 
-Module C requires a trained known-protein bulk checkpoint. Either use the bundled known-protein checkpoint or run Module A with `--train` first and pass its checkpoint:
+Module C requires a trained known-protein bulk checkpoint. Either use the bundled known-protein checkpoint or run Module A with `--train` first and pass its checkpoint.
+
+Procedure (revised manuscript, Figure 5): the node embeddings of the bulk model are fed to an edge classifier that encodes a protein
+pair by the sum of the two embeddings (h_i + h_j), so the score does not depend on the order of the two proteins; scores are reported
+as s(i, j) = [C(h_i, h_j) + C(h_j, h_i)] / 2 for unordered pairs. With `--train-edge-classifier` the classifier is trained on the
+input interactions in both orders against negatives drawn uniformly from the non-interacting pairs (never a known interaction,
+redrawn every batch); 10% of the input interactions are held out for early stopping and for the held-out AUROC/AUPRC in
+`summary.json` (`--edge-val-fraction`). The refined network removes the input interactions with s < 0.2 (`--remove-threshold`)
+and adds the pairs outside the input network with s > 0.97 (`--add-threshold`); see [`parameter_selection.md`](parameter_selection.md).
+A first-release classifier (concatenated embeddings) can still be passed with `--edge-checkpoint-path`; its scores are symmetrised
+in the same way and a warning is printed.
 
 Inputs passed explicitly:
 
@@ -176,11 +186,13 @@ python scripts/run_module_c.py \
 
 For the human PPI run, use `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv`, `${MODEL_ROOT}/bulk/human_known_seed12.pth`, and `${MODEL_ROOT}/ppi/human_edge_classifier.pth`. The first release used the strict network `human_ppi_known.csv` with `bulk/human_known_seed12_strictppi.pth` and `ppi/human_edge_classifier_strictppi.pth`.
 
-The command above is the quick checkpoint-based review run. It scores known PPI edges and writes the node embeddings, but it does not scan all possible gene pairs. To generate the full candidate-edge output, remove `--skip-candidate-inference`. To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
+The command above is the quick checkpoint-based review run. It scores the input interactions (and reports the removed ones) and writes the node embeddings, but it does not scan all possible gene pairs. To generate the added interactions, remove `--skip-candidate-inference` (about 29 million mouse pairs; a few minutes on one CPU). To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
 
 Expected files:
 
-- `${OUTPUT_ROOT}/module_c_mouse_ppi/candidate_edges.csv`
+- `${OUTPUT_ROOT}/module_c_mouse_ppi/candidate_edges.csv` (added interactions; empty with `--skip-candidate-inference`)
+- `${OUTPUT_ROOT}/module_c_mouse_ppi/removed_edges.csv`
+- `${OUTPUT_ROOT}/module_c_mouse_ppi/refined_ppi_edges.csv`
 - `${OUTPUT_ROOT}/module_c_mouse_ppi/known_edge_scores.csv`
 - `${OUTPUT_ROOT}/module_c_mouse_ppi/edge_classifier.pth`
 - `${OUTPUT_ROOT}/module_c_mouse_ppi/bulk_node_embeddings.npy`

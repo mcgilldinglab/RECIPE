@@ -1,0 +1,15 @@
+# Exact versions of the environment used for the revised manuscript and for the package tests
+# (Python 3.11.5, Linux x86_64; revision/environment/requirements-revision-python311.txt has the full freeze).
+# Install PyTorch and PyTorch Geometric for your CUDA/CPU setup first if the plain wheels below do not fit it.
+matplotlib==3.11.1
+networkx==3.6.1
+numpy==2.4.2
+openpyxl==3.1.5
+pandas==2.3.3
+pysam==0.24.0
+scikit-learn==1.8.0
+scipy==1.17.1
+seaborn==0.13.2
+torch==2.14.1
+torch-geometric==2.7.0
+typing_extensions==4.16.0
