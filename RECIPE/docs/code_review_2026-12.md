@@ -4,7 +4,7 @@ orphan: true
 
 # Python Code Review (December 2026, updated)
 
-A review of the Python code under `RECIPE/` at commit `d3b7851`. It replaces the review of commit `53805ab` (PR #5). Eight of that review's 27 findings are fixed on `main` and have been removed. The remaining 19 findings are updated to the current code: four are partly fixed, and three still apply through `run_recipe.py` even though `run_module_d.py` now defaults to the v2 single-cell model. Three new findings are added. The review now lists 6 high-, 5 medium- and 11 low-severity issues. Each heading gives the finding's PR #5 number, or "new". This document only reports the issues; no code was changed.
+A review of the Python code under `RECIPE/` at commit `d3b7851`. It replaces the review of commit `53805ab` (PR #5). Eight of that review's 27 findings are fixed on `main` and have been removed. The remaining 19 findings are updated to the current code: five are partly fixed, and three still apply through `run_recipe.py` even though `run_module_d.py` now defaults to the v2 single-cell model. Three new findings are added. The review now lists 6 high-, 5 medium- and 11 low-severity issues. Each heading gives the finding's PR #5 number, or "new". This document only reports the issues; no code was changed.
 
 ## Findings
 
