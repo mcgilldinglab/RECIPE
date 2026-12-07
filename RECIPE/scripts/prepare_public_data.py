@@ -44,7 +44,7 @@ REQUIRED_PUBLIC_INPUTS = (
 
 REQUIRED_PUBLIC_MODELS = (
     "bulk/mouse_unknown_seed1.pth",
-    "bulk/mouse_known_seed5.pth",
+    "bulk/mouse_known_seed7.pth",
     "bulk/human_known_seed12.pth",
     "bulk/human_unknown_seed0.pth",
     "ppi/human_edge_classifier.pth",

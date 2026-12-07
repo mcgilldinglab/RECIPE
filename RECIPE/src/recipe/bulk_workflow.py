@@ -46,9 +46,9 @@ def _check_bulk_input_files(config: BulkTaskConfig) -> None:
 
     details = "; ".join(f"{name}={path}" for name, path in missing)
     extra = ""
-    if config.species.lower() == "human" and config.task.lower() == "unknown":
+    if config.species.lower() == "human" and Path(config.ppi_csv).name == "human_ppi_unknown.csv":
         extra = (
-            " The human unknown workflow requires the external PPI graph "
+            " The human bulk workflows (known and unknown proteins) require the external PPI graph "
             "`data/networks/human_ppi_unknown.csv` (about 97 MiB after extraction). "
             "Download instructions: https://github.com/mcgilldinglab/RECIPE/blob/main/RECIPE/docs/data.md"
         )

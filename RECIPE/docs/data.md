@@ -24,7 +24,7 @@ These larger runtime assets are tracked with Git LFS in the repository:
 - `data/bulk/mouse_sequence_known.npy`
 - `data/bulk/mouse_sequence_unknown.npy`
 - `data/bulk/single_cell_transfer_sequence.npy`
-- `data/networks/human_ppi_known.csv`
+- `data/networks/human_ppi_known.csv` (strict STRING network of the first release; no longer a default, see `models/README.md`)
 - `data/networks/mouse_ppi_known.csv`
 - `data/networks/mouse_ppi_unknown.csv`
 - `data/networks/single_cell_transfer_ppi.csv`
@@ -32,7 +32,7 @@ These larger runtime assets are tracked with Git LFS in the repository:
 
 ## External Human PPI Graph
 
-This file is required only for the human unknown-protein workflow and is not stored in GitHub:
+This file is the original human network used by the revised manuscript. It is required by both human bulk workflows (known and held-out proteins, Modules A and B) and by human Module C, and is not stored in GitHub:
 
 - `data/networks/human_ppi_unknown.csv`
 

@@ -86,7 +86,7 @@ Inputs passed explicitly:
 - `${DATA_ROOT}/bulk/mouse_sequence_known.npy`
 - `${DATA_ROOT}/networks/mouse_ppi_known.csv`
 - `${DATA_ROOT}/splits/bulk_mouse_known_seed12.csv`
-- `${MODEL_ROOT}/bulk/mouse_known_seed5.pth` unless `--train` is used.
+- `${MODEL_ROOT}/bulk/mouse_known_seed7.pth` unless `--train` is used.
 
 ```bash
 python scripts/run_module_a.py \
@@ -109,7 +109,7 @@ Expected files:
 - `${OUTPUT_ROOT}/module_a_mouse_known/metrics.json`
 - `${OUTPUT_ROOT}/module_a_mouse_known/model.pth` when `--train` is used or no bundled checkpoint is available.
 
-For the human known-protein run, use the same command with `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_known.csv`, `bulk_human_known_seed12.csv`, and output directory `${OUTPUT_ROOT}/module_a_human_known`.
+For the human known-protein run, use the same command with `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv` (the original network; see `docs/data.md`), `bulk_human_known_seed12.csv`, and output directory `${OUTPUT_ROOT}/module_a_human_known`.
 
 ### Module B: Bulk Unknown Protein Inference
 
@@ -150,7 +150,7 @@ Module C requires a trained known-protein bulk checkpoint. Either use the bundle
 
 Inputs passed explicitly:
 
-- `${MODEL_ROOT}/bulk/mouse_known_seed5.pth` or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth`
+- `${MODEL_ROOT}/bulk/mouse_known_seed7.pth` or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth`
 - `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used.
 - `${DATA_ROOT}/bulk/mouse_reference.csv`
 - `${DATA_ROOT}/bulk/mouse_sequence_known.npy`
@@ -168,13 +168,13 @@ python scripts/run_module_c.py \
   --sequence-npy "${DATA_ROOT}/bulk/mouse_sequence_known.npy" \
   --ppi-csv "${DATA_ROOT}/networks/mouse_ppi_known.csv" \
   --coexpression-csv "${DATA_ROOT}/networks/mouse_coexpression.csv" \
-  --bulk-checkpoint-path "${MODEL_ROOT}/bulk/mouse_known_seed5.pth" \
+  --bulk-checkpoint-path "${MODEL_ROOT}/bulk/mouse_known_seed7.pth" \
   --edge-checkpoint-path "${MODEL_ROOT}/ppi/mouse_edge_classifier.pth" \
   --skip-candidate-inference \
   --output-dir "${OUTPUT_ROOT}/module_c_mouse_ppi"
 ```
 
-For the human PPI run, use `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_known.csv`, `${MODEL_ROOT}/bulk/human_known_seed12.pth`, and `${MODEL_ROOT}/ppi/human_edge_classifier.pth`.
+For the human PPI run, use `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv`, `${MODEL_ROOT}/bulk/human_known_seed12.pth`, and `${MODEL_ROOT}/ppi/human_edge_classifier.pth`. The first release used the strict network `human_ppi_known.csv` with `bulk/human_known_seed12_strictppi.pth` and `ppi/human_edge_classifier_strictppi.pth`.
 
 The command above is the quick checkpoint-based review run. It scores known PPI edges and writes the node embeddings, but it does not scan all possible gene pairs. To generate the full candidate-edge output, remove `--skip-candidate-inference`. To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
 
