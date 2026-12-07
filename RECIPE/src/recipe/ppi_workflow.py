@@ -135,16 +135,12 @@ def run_ppi_refinement(
     target_col: str | None = None,
     pause_col: str | None = None,
     use_pause: bool = True,
-    threshold: float | None = None,
 ) -> dict[str, Any]:
     """Module C: score every protein pair with the edge classifier and refine the input network.
 
     The refined network keeps the input interactions with symmetric score >= ``remove_threshold``, removes those
-    below it, and adds the pairs outside the input network with score > ``add_threshold``. ``threshold`` is the
-    former name of ``add_threshold``.
+    below it, and adds the pairs outside the input network with score > ``add_threshold``.
     """
-    if threshold is not None:
-        add_threshold = float(threshold)
     if not 0.0 <= remove_threshold < add_threshold <= 1.0:
         raise ValueError("Thresholds must satisfy 0 <= remove_threshold < add_threshold <= 1.")
     set_seed(seed)

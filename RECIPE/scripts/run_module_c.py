@@ -70,8 +70,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--add-threshold",
-        "--threshold",
-        dest="add_threshold",
         type=float,
         default=0.97,
         help="Add pairs outside the input network with symmetric score above this value (revised manuscript: 0.97).",
