@@ -32,6 +32,8 @@ Tested environment on the local `pyg` conda environment:
 - CUDA availability during test: `True`.
 - Other tested Python packages: `numpy 1.24.3`, `pandas 2.0.3`, `pysam 0.22.1`, `scipy 1.10.1`, `scikit-learn 1.3.2`, `matplotlib 3.6.3`, `networkx 3.1`, `seaborn 0.13.2`, `openpyxl 3.1.5`, `typing_extensions 4.9.0`.
 
+The revised manuscript and the current package tests used Python `3.11.5`, PyTorch `2.14.1`, PyTorch Geometric `2.7.0`, numpy `2.4.2`, pandas `2.3.3` and scikit-learn `1.8.0`; `requirements-pinned.txt` lists the exact versions (`python -m pip install -r requirements-pinned.txt`). Checkpoints are loaded with `torch.load(..., weights_only=True)`, so PyTorch versions before and after 2.6 behave the same.
+
 Package metadata supports Python `>=3.8`. The smoke demo runs on CPU. Full-size training and inference are much faster with an NVIDIA GPU; `--device auto` uses `cuda:0` when available and falls back to CPU. The external human unknown PPI graph is about 97 MiB after extraction.
 
 No non-standard hardware is required for installation or the smoke demo. A CUDA-capable GPU is recommended for full model training on the large graph assets.
@@ -202,26 +204,30 @@ python scripts/run_recipe.py \
   --output-root "${OUTPUT_ROOT}/all_modules"
 ```
 
-In this combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs. The command uses bundled checkpoints unless the matching training flags are passed. Add `--bulk-train`, `--train-edge-classifier`, `--train-phase0`, `--train-phase1`, or `--train-phase2` to retrain those parts. When Module A is retrained before Module C, Module C uses `${OUTPUT_ROOT}/all_modules/module_a/model.pth`; otherwise it falls back to the bundled known-protein bulk checkpoint. `--skip-candidate-inference` avoids the all-pairs PPI candidate scan for quick review runs; remove it to generate the full `candidate_edges.csv`, or pass a precomputed file with `--candidate-edge-csv`. Per-module commands, explicit input paths, and expected output files are in `docs/reproduction.md`.
+In this combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs. The command uses bundled checkpoints unless the matching training flags are passed. Add `--bulk-train`, `--train-edge-classifier`, `--train-phase0`, `--train-phase1`, or `--train-phase2` to retrain those parts. When Module A is retrained in the same command, Module C uses that model (`${OUTPUT_ROOT}/all_modules/module_a/model.pth`); otherwise it uses the bundled known-protein bulk checkpoint, never a `model.pth` left in the output folder by an earlier run. `--skip-candidate-inference` avoids the all-pairs PPI scan for quick review runs (input interactions are still scored and the removed ones reported); remove it to generate the added interactions in `candidate_edges.csv`, or pass a precomputed file with `--candidate-edge-csv`. The refinement thresholds are `--ppi-add-threshold` (default 0.97) and `--ppi-remove-threshold` (default 0.2). Per-module commands, explicit input paths, and expected output files are in `docs/reproduction.md`.
 
 ## Outputs
 
 Module A and B write:
 
-- `predictions.csv`: transcript IDs, predictions, observed targets, split labels.
+- `predictions.csv`: one row per transcript with `prediction` and `target_scaled` in the model space (log2(value / median + 1),
+  the space of all reported metrics), `prediction_original` and `target` in the units of the target column, the split label and
+  `is_labeled`.
 - `embeddings.npy`: learned node embeddings.
 - `metrics.json`: train/validation/test metrics, scaling metadata, and checkpoint path.
-- `model.pth`: created when training is run or no default checkpoint exists; otherwise the bundled checkpoint path is recorded in `metrics.json`.
+- `model.pth`: created when training is run or no default checkpoint exists; otherwise the bundled checkpoint path is recorded in `metrics.json`. A trained `model.pth` stores the train/val/test split it was trained on; when a checkpoint is loaded, `metrics.json` (`training.split_check`) reports whether the evaluation split matches it, overlaps its training nodes, or cannot be verified (bundled checkpoints carry no split record).
 
-Module C writes:
+Module C scores every protein pair with the edge classifier (additive pair encoding h_i + h_j, symmetric score) and refines the
+input network: input interactions with score < 0.2 are removed and pairs outside the input network with score > 0.97 are added
+(`--remove-threshold`, `--add-threshold`; see `docs/parameter_selection.md`). It writes:
 
-- `candidate_edges.csv`
-- `known_edge_scores.csv`
-- `edge_classifier.pth`
-- `bulk_node_embeddings.npy`
-- `summary.json`
+- `candidate_edges.csv`: added interactions (`node1`, `node2`, transcript IDs, `probability`).
+- `removed_edges.csv`: removed input interactions.
+- `refined_ppi_edges.csv`: the refined network as an edge list (`status` = `input` or `added`).
+- `known_edge_scores.csv`: score of every input interaction, whether it was held out from classifier training (`classifier_split`) and whether it was removed.
+- `edge_classifier.pth`, `bulk_node_embeddings.npy`, `summary.json` (counts, thresholds, held-out AUROC/AUPRC of a newly trained classifier).
 
-When Module C is run with `--skip-candidate-inference`, `candidate_edges.csv` is an empty placeholder and `known_edge_scores.csv` plus `summary.json` are the quick reproducibility outputs.
+When Module C is run with `--skip-candidate-inference`, `candidate_edges.csv` is an empty placeholder; the removed interactions and `known_edge_scores.csv` are still written.
 
 Module D has two assay branches. With `--assay scriboseq`, it uses scRibo-seq input to predict single-cell protein abundance; by default it runs the revised model (`--scriboseq-model v2`: one gene split for every phase, library-size-normalised input, within-condition cell graph, gene-level base and Ribo-seq deviation, optional translatome condition module; see `docs/reproduction.md` and `src/recipe/single_cell_v2.py`), and `--scriboseq-model legacy` runs the first-release model, for which `--use-bundled-cell-embeddings` makes the bundled cell embeddings and outputs available without recomputing them. With `--assay scrnaseq`, it uses scRNA-seq input to predict single-cell protein abundance and writes the nanoSPINS model as `phase3/models/phase3_nanospins_best.pth`.
 
@@ -235,7 +241,7 @@ For bulk workflows, prepare:
 
 Column names are not fixed by the package. The bundled configs use names such as `rNC2`, `rKD2`, `NC3`, and `KD3` only because those are the column names in the example datasets. For new data, pass your own input, target, and optional pausing columns on the command line, or define a `BulkConditionSpec` and call `build_bulk_graph_from_dataframe` from Python.
 
-For command-line use, pass these files directly with `--reference-csv`, `--sequence-npy`, `--ppi-csv`, and optionally `--split-csv`. Use `--input-col` for the RNA-seq, Ribo-seq, or other transcript-level input column, `--target-col` for the protein abundance column, and `--pause-col` for a pausing-count column when available. If no pausing feature is available, pass `--no-pause`. For a data directory that mirrors the repository `data/` layout, pass `--data-root /path/to/data`. Use `run_module_a.py` for known-protein prediction and `run_module_b.py` for unknown-protein inference.
+For command-line use, pass these files directly with `--reference-csv`, `--sequence-npy`, `--ppi-csv`, and optionally `--split-csv`. With your own files, pass `--train` (or `--checkpoint-path` with a model trained on the same inputs); the runners refuse to apply the bundled RECIPE checkpoints to other input files. Use `--input-col` for the RNA-seq, Ribo-seq, or other transcript-level input column, `--target-col` for the protein abundance column, and `--pause-col` for a pausing-count column when available. If no pausing feature is available, pass `--no-pause`. For a data directory that mirrors the repository `data/` layout, pass `--data-root /path/to/data`. Use `run_module_a.py` for known-protein prediction and `run_module_b.py` for unknown-protein inference.
 
 ```bash
 python scripts/run_module_a.py \
@@ -245,8 +251,12 @@ python scripts/run_module_a.py \
   --input-col your_ribo_or_rna_column \
   --target-col your_protein_column \
   --no-pause \
+  --train \
   --output-dir outputs/custom_bulk
 ```
+
+For Module C on your own data, pass the trained model with `--bulk-checkpoint-path outputs/custom_bulk/model.pth` and add
+`--train-edge-classifier`.
 
 ## Reproduction Notes
 

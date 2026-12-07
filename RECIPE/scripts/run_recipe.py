@@ -38,8 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bulk-max-epochs", type=int, default=3000)
     parser.add_argument("--bulk-patience", type=int, default=200)
     parser.add_argument("--bulk-learning-rate", type=float, default=7e-2)
-    parser.add_argument("--edge-max-epochs", type=int, default=1000)
-    parser.add_argument("--edge-patience", type=int, default=50)
+    parser.add_argument("--edge-max-epochs", type=int, default=30)
+    parser.add_argument("--edge-patience", type=int, default=5)
+    parser.add_argument("--ppi-add-threshold", type=float, default=0.97)
+    parser.add_argument("--ppi-remove-threshold", type=float, default=0.2)
     parser.add_argument("--train-edge-classifier", action="store_true")
     parser.add_argument("--edge-checkpoint-path", default=None)
     parser.add_argument("--candidate-edge-csv", default=None)
@@ -103,6 +105,8 @@ def main() -> None:
         bulk_learning_rate=args.bulk_learning_rate,
         edge_max_epochs=args.edge_max_epochs,
         edge_patience=args.edge_patience,
+        ppi_add_threshold=args.ppi_add_threshold,
+        ppi_remove_threshold=args.ppi_remove_threshold,
         train_edge_classifier=args.train_edge_classifier,
         edge_checkpoint_path=args.edge_checkpoint_path,
         candidate_edge_csv=args.candidate_edge_csv,

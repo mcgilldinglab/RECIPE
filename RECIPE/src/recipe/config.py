@@ -83,7 +83,9 @@ BULK_KNOWN_CONFIGS: dict[str, BulkTaskConfig] = {
         task="known",
         reference_csv=BULK_DATA_DIR / "human_reference.csv",
         sequence_npy=BULK_DATA_DIR / "human_sequence_known.npy",
-        ppi_csv=NETWORK_DATA_DIR / "human_ppi_known.csv",
+        # revision: the original network (as the held-out-protein task and revised Figures 2 and 5); the strict STRING network of the
+        # first release is data/networks/human_ppi_known.csv with checkpoint bulk/human_known_seed12_strictppi.pth
+        ppi_csv=NETWORK_DATA_DIR / "human_ppi_unknown.csv",
         default_checkpoint=BULK_MODEL_DIR / "human_known_seed12.pth",
         conditions=HUMAN_KNOWN_CONDITIONS,
     ),
@@ -93,7 +95,9 @@ BULK_KNOWN_CONFIGS: dict[str, BulkTaskConfig] = {
         reference_csv=BULK_DATA_DIR / "mouse_reference.csv",
         sequence_npy=BULK_DATA_DIR / "mouse_sequence_known.npy",
         ppi_csv=NETWORK_DATA_DIR / "mouse_ppi_known.csv",
-        default_checkpoint=BULK_MODEL_DIR / "mouse_known_seed5.pth",
+        # revision: Figure 2 mouse model (seed 7), trained with the corrected KD pausing column of mouse_reference.csv;
+        # the first-release model is bulk/mouse_known_seed5.pth
+        default_checkpoint=BULK_MODEL_DIR / "mouse_known_seed7.pth",
         conditions=MOUSE_KNOWN_CONDITIONS,
     ),
 }

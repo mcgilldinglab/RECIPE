@@ -42,7 +42,7 @@ workflow (Figure 6e) and is a different parameter.
 ## Where these settings are implemented
 
 The revised manuscript was produced with the scripts in the repository folder `revision/` (see `revision/README.md` and
-`revision/FIGURE_INDEX.md`); the one-command package workflow is unchanged. Specifically:
+`revision/FIGURE_INDEX.md`); the package implements the same procedure for the refinement thresholds. Specifically:
 
 - τ: package and revision use the same pausing scores. Change it with
   `python scripts/compute_pausing.py run --threshold 3.3 ...` (absolute pause score: reads at a codon divided by the mean reads
@@ -50,7 +50,9 @@ The revised manuscript was produced with the scripts in the repository folder `r
 - Refinement thresholds and symmetric scores (revised Figure 5): `revision/code/rebuttal/moduleC_pair_encoding_oldppi_orig.py`
   (edge classifier with additive pair encoding; negatives never include a known interaction) and
   `revision/code/rebuttal/fig5_refine_thr_oldppi_orig.py` (addition > 0.97, removal < 0.2). The package script
-  `scripts/run_module_c.py` exposes a single candidate cutoff (`--threshold`, default 0.8) and does not remove interactions.
+  `scripts/run_module_c.py` uses the same encoder, scores and thresholds (`--add-threshold 0.97`, `--remove-threshold 0.2`;
+  `src/recipe/ppi_inference.py`). It computes the node embeddings with the package known-protein model, so its counts differ
+  from those of Figure 5.
 - Single-cell k (revised Figure 6): `revision/code/round2/b2_sc_stage2.py` (per-cell gene–gene kNN graph, k = 3) driven by
   `revision/code/round2/b2_fig6_chain_v3.py`. The package script `scripts/run_module_d.py --assay scriboseq` builds a shared
   cell–cell kNN graph (`--phase2-k`, `--phase2-n-pcs`), which is a different graph.

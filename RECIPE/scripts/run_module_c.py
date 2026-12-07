@@ -35,8 +35,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-col", default=None, help="Protein abundance target column.")
     parser.add_argument("--pause-col", default=None, help="Pausing-count column.")
     parser.add_argument("--no-pause", action="store_true", help="Use zero pausing features when no pausing column is available.")
-    parser.add_argument("--edge-max-epochs", type=int, default=1000)
-    parser.add_argument("--edge-patience", type=int, default=50)
+    parser.add_argument("--edge-max-epochs", type=int, default=30)
+    parser.add_argument("--edge-patience", type=int, default=5, help="Early-stopping patience on the held-out pairs.")
+    parser.add_argument("--edge-batch-size", type=int, default=8192)
+    parser.add_argument("--edge-learning-rate", type=float, default=1e-3)
+    parser.add_argument(
+        "--edge-val-fraction",
+        type=float,
+        default=0.1,
+        help="Fraction of input pairs held out from classifier training for early stopping and AUROC/AUPRC (0 = none).",
+    )
+    parser.add_argument("--negative-ratio", type=float, default=1.0, help="Negative pairs per positive pair.")
+    parser.add_argument(
+        "--pair-encoding",
+        choices=("add", "concat"),
+        default="add",
+        help="Pair encoding of the classifier: add (h_i + h_j, revised manuscript) or concat (first release).",
+    )
     parser.add_argument(
         "--train-edge-classifier",
         action="store_true",
@@ -53,7 +68,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Score known PPI edges and save embeddings without running all-pairs candidate inference.",
     )
-    parser.add_argument("--threshold", type=float, default=0.8)
+    parser.add_argument(
+        "--add-threshold",
+        type=float,
+        default=0.97,
+        help="Add pairs outside the input network with symmetric score above this value (revised manuscript: 0.97).",
+    )
+    parser.add_argument(
+        "--remove-threshold",
+        type=float,
+        default=0.2,
+        help="Remove input interactions with symmetric score below this value (revised manuscript: 0.2).",
+    )
     parser.add_argument("--export-score-matrix", action="store_true")
     return parser
 
@@ -69,11 +95,17 @@ def main() -> None:
         bulk_checkpoint_path=args.bulk_checkpoint_path,
         edge_max_epochs=args.edge_max_epochs,
         edge_patience=args.edge_patience,
+        edge_batch_size=args.edge_batch_size,
+        edge_learning_rate=args.edge_learning_rate,
+        edge_val_fraction=args.edge_val_fraction,
+        negative_ratio=args.negative_ratio,
+        pair_encoding=args.pair_encoding,
         train_edge_classifier=args.train_edge_classifier,
         edge_checkpoint_path=args.edge_checkpoint_path,
         candidate_edge_csv=args.candidate_edge_csv,
         skip_candidate_inference=args.skip_candidate_inference,
-        threshold=args.threshold,
+        add_threshold=args.add_threshold,
+        remove_threshold=args.remove_threshold,
         export_score_matrix=args.export_score_matrix,
         data_root=args.data_root,
         model_root=args.model_root,

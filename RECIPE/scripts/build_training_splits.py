@@ -54,9 +54,14 @@ def _bulk_split_dataframe(species: str, task: str, seed: int) -> pd.DataFrame:
     config = get_bulk_task_config(task=task, species=species)
     reference_df = pd.read_csv(config.reference_csv)
     condition = next(iter(config.conditions.values()))
-    target = pd.to_numeric(reference_df[condition.target_col], errors="coerce").to_numpy(dtype=np.float32)
-    labeled_idx = np.where(np.isfinite(target) & (~np.isclose(target, 0.0)))[0]
-    pool_idx = np.where(~(np.isfinite(target) & (~np.isclose(target, 0.0))))[0]
+    # A node is labelled only if the target of every condition (e.g. NC3 and KD3) is finite and non-zero, so that the
+    # split is valid whichever --condition the runners use.
+    valid = np.ones(len(reference_df), dtype=bool)
+    for spec in config.conditions.values():
+        values = pd.to_numeric(reference_df[spec.target_col], errors="coerce").to_numpy(dtype=np.float32)
+        valid &= np.isfinite(values) & (~np.isclose(values, 0.0))
+    labeled_idx = np.where(valid)[0]
+    pool_idx = np.where(~valid)[0]
     train_idx, val_idx, test_idx = split_index_tensor(torch.tensor(labeled_idx, dtype=torch.long), seed=seed)
 
     transcript_col = _first_present(reference_df.columns, ("transcript_id", "transcript_id_x", "ordered_transcript_id"))
@@ -71,7 +76,7 @@ def _bulk_split_dataframe(species: str, task: str, seed: int) -> pd.DataFrame:
                 test_idx.numpy(),
                 pool_idx=pool_idx,
             ),
-            "is_labeled": np.isfinite(target) & (~np.isclose(target, 0.0)),
+            "is_labeled": valid,
             "seed": seed,
             "species": species,
             "task": task,

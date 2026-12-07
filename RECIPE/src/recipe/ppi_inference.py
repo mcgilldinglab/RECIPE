@@ -1,53 +1,87 @@
+"""Module C: PPI edge classifier and network refinement.
+
+Revised procedure (revised manuscript, Figure 5 and Supplementary Fig. S13b):
+
+* a protein pair (i, j) is encoded by the sum of the two node embeddings, h_i + h_j (additive pair encoding), so the
+  classifier score does not depend on the order of the two proteins; the score of a pair is reported as
+  s(i, j) = [C(h_i, h_j) + C(h_j, h_i)] / 2, which for the additive encoding equals either order;
+* training positives are the pairs of the input network in both orders; training negatives are drawn uniformly from
+  the pairs that are not in the input network (never a known interaction) and are redrawn for every batch;
+* a fraction of the input pairs (default 10%) is held out from training and used, with a fixed set of negatives,
+  for early stopping and for the reported held-out AUROC / AUPRC;
+* the refined network adds every pair outside the input network with s > 0.97 and removes every input pair with
+  s < 0.2 (`docs/parameter_selection.md`).
+
+First-release classifiers (concatenated embeddings, order dependent) can still be loaded; their scores are
+symmetrised as above.
+"""
+
 from __future__ import annotations
 
+import pickle
+import warnings
 from copy import deepcopy
 from pathlib import Path
 import __main__
-from typing import Any
+from typing import Any, Iterator
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader, Dataset
-from torch_geometric.utils import negative_sampling
 
 from .bulk_data import load_ppi_graph
 
-
-class EdgePairDataset(Dataset):
-    def __init__(self, node_embeddings: torch.Tensor, edge_index: torch.Tensor, labels: torch.Tensor) -> None:
-        self.node_embeddings = node_embeddings.cpu().float()
-        self.edge_pairs = edge_index.t().contiguous().cpu().long()
-        self.labels = labels.view(-1).cpu().float()
-
-    def __len__(self) -> int:
-        return int(self.labels.numel())
-
-    def __getitem__(self, idx: int):
-        src, dst = self.edge_pairs[idx]
-        return self.node_embeddings[src], self.node_embeddings[dst], self.labels[idx]
+PAIR_ENCODINGS = ("add", "concat")
+DEFAULT_PAIR_ENCODING = "add"
+DEFAULT_ADD_THRESHOLD = 0.97
+DEFAULT_REMOVE_THRESHOLD = 0.2
+CHECKPOINT_FORMAT = "recipe_edge_classifier"
+CHECKPOINT_VERSION = 2
 
 
 class EdgeMLP(nn.Module):
-    def __init__(self, embedding_dim: int = 32, hidden_dim: int = 32) -> None:
+    """Pair classifier: pair encoding -> Linear(d, hidden) -> ReLU -> Linear(hidden, 1).
+
+    The forward pass returns logits (or probabilities when ``outputs_probabilities`` is set, used only for
+    first-release checkpoints). Layer names match the first-release classifier, so its weights load unchanged.
+    """
+
+    def __init__(
+        self,
+        embedding_dim: int = 32,
+        hidden_dim: int = 32,
+        pair_encoding: str = DEFAULT_PAIR_ENCODING,
+        outputs_probabilities: bool = False,
+    ) -> None:
         super().__init__()
-        self.mlp = nn.Sequential(
-            nn.Linear(embedding_dim * 2, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, 1),
-        )
+        if pair_encoding not in PAIR_ENCODINGS:
+            raise ValueError(f"pair_encoding must be one of {PAIR_ENCODINGS}, got {pair_encoding!r}.")
+        self.embedding_dim = int(embedding_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.pair_encoding = pair_encoding
+        self.outputs_probabilities = bool(outputs_probabilities)
+        input_dim = self.embedding_dim if pair_encoding == "add" else 2 * self.embedding_dim
+        layers: list[nn.Module] = [nn.Linear(input_dim, self.hidden_dim), nn.ReLU(), nn.Linear(self.hidden_dim, 1)]
+        if self.outputs_probabilities:
+            layers.append(nn.Sigmoid())
+        self.mlp = nn.Sequential(*layers)
+
+    def encode(self, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
+        if self.pair_encoding == "add":
+            return x1 + x2
+        return torch.cat((x1, x2), dim=-1)
 
     def forward(self, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
-        x = torch.cat((x1, x2), dim=-1)
-        return self.mlp(x).view(-1)
+        return self.mlp(self.encode(x1, x2)).view(-1)
 
 
 class LegacyProbabilityMLP(nn.Module):
-    """Compatibility class for PPI checkpoints saved as notebook-local MLP objects."""
+    """Compatibility class for first-release PPI checkpoints saved as notebook-local ``MLP`` objects."""
 
     outputs_probabilities = True
+    pair_encoding = "concat"
 
     def __init__(self) -> None:
         super().__init__()
@@ -61,6 +95,11 @@ class LegacyProbabilityMLP(nn.Module):
     def forward(self, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
         x = torch.cat((x1, x2), dim=-1)
         return self.mlp(x).view(-1)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Checkpoints
+# ----------------------------------------------------------------------------------------------------------------------
 
 
 def _extract_state_dict(checkpoint: Any) -> dict[str, torch.Tensor] | None:
@@ -77,19 +116,44 @@ def _extract_state_dict(checkpoint: Any) -> dict[str, torch.Tensor] | None:
 
 
 def _checkpoint_loader_with_legacy_mlp(path: Path, map_location: torch.device | str) -> Any:
+    """Load a checkpoint: plain tensors first (``weights_only=True``), then a pickled first-release model.
+
+    The fallback unpickles a full model object, so it is only used for the checkpoints bundled with RECIPE or
+    files the user trusts.
+    """
+    try:
+        return torch.load(path, map_location=map_location, weights_only=True)
+    except (pickle.UnpicklingError, RuntimeError, AttributeError):
+        pass
+
     had_mlp = hasattr(__main__, "MLP")
     previous_mlp = getattr(__main__, "MLP", None)
     setattr(__main__, "MLP", LegacyProbabilityMLP)
     try:
-        try:
-            return torch.load(path, map_location=map_location, weights_only=False)
-        except TypeError:
-            return torch.load(path, map_location=map_location)
+        return torch.load(path, map_location=map_location, weights_only=False)
     finally:
         if had_mlp:
             setattr(__main__, "MLP", previous_mlp)
         else:
             delattr(__main__, "MLP")
+
+
+def save_edge_classifier(model: EdgeMLP, path: str | Path, metadata: dict[str, Any] | None = None) -> Path:
+    """Save a classifier as a plain dictionary of tensors and settings (loadable with ``weights_only=True``)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "format": CHECKPOINT_FORMAT,
+        "version": CHECKPOINT_VERSION,
+        "pair_encoding": model.pair_encoding,
+        "embedding_dim": int(model.embedding_dim),
+        "hidden_dim": int(model.hidden_dim),
+        "outputs_probabilities": bool(model.outputs_probabilities),
+        "model_state_dict": {key: value.detach().cpu() for key, value in model.state_dict().items()},
+        "metadata": metadata or {},
+    }
+    torch.save(payload, path)
+    return path
 
 
 def load_edge_classifier_checkpoint(
@@ -105,28 +169,84 @@ def load_edge_classifier_checkpoint(
     if isinstance(checkpoint, nn.Module):
         model = checkpoint.to(device)
         model.eval()
-        return model, {
+        info = {
             "checkpoint": str(path),
             "checkpoint_format": "full_model",
             "model_class": model.__class__.__name__,
+            "pair_encoding": pair_encoding_of(model),
             "outputs_probabilities": bool(edge_model_outputs_probabilities(model)),
         }
+        _warn_if_order_dependent(info, path)
+        return model, info
+
+    if isinstance(checkpoint, dict) and checkpoint.get("format") == CHECKPOINT_FORMAT:
+        if int(checkpoint["embedding_dim"]) != int(embedding_dim):
+            raise ValueError(
+                f"Edge classifier {path} expects {checkpoint['embedding_dim']}-d node embeddings, "
+                f"but the bulk model gives {embedding_dim}-d embeddings."
+            )
+        model = EdgeMLP(
+            embedding_dim=int(checkpoint["embedding_dim"]),
+            hidden_dim=int(checkpoint["hidden_dim"]),
+            pair_encoding=str(checkpoint["pair_encoding"]),
+            outputs_probabilities=bool(checkpoint.get("outputs_probabilities", False)),
+        ).to(device)
+        model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+        model.eval()
+        info = {
+            "checkpoint": str(path),
+            "checkpoint_format": f"{CHECKPOINT_FORMAT}_v{checkpoint.get('version')}",
+            "model_class": model.__class__.__name__,
+            "pair_encoding": model.pair_encoding,
+            "outputs_probabilities": model.outputs_probabilities,
+            "metadata": checkpoint.get("metadata", {}),
+        }
+        _warn_if_order_dependent(info, path)
+        return model, info
 
     state_dict = _extract_state_dict(checkpoint)
     if state_dict is None:
         raise TypeError(f"Unsupported edge-classifier checkpoint format: {path}")
 
-    model = EdgeMLP(embedding_dim=embedding_dim).to(device)
-    incompatible = model.load_state_dict(state_dict, strict=False)
+    # Plain state dict: infer the pair encoding and output layer from the weight shapes.
+    first_weight = state_dict.get("mlp.0.weight")
+    if first_weight is None:
+        raise KeyError(f"Edge-classifier state dict has no 'mlp.0.weight': {path}")
+    input_dim = int(first_weight.shape[1])
+    if input_dim == embedding_dim:
+        pair_encoding = "add"
+    elif input_dim == 2 * embedding_dim:
+        pair_encoding = "concat"
+    else:
+        raise ValueError(
+            f"Edge classifier {path} has input width {input_dim}, which fits neither {embedding_dim}-d (add) nor "
+            f"{2 * embedding_dim}-d (concat) node embeddings."
+        )
+    model = EdgeMLP(embedding_dim=embedding_dim, hidden_dim=int(first_weight.shape[0]), pair_encoding=pair_encoding).to(device)
+    model.load_state_dict(state_dict, strict=True)
     model.eval()
-    return model, {
+    info = {
         "checkpoint": str(path),
         "checkpoint_format": "state_dict",
         "model_class": model.__class__.__name__,
-        "outputs_probabilities": bool(edge_model_outputs_probabilities(model)),
-        "missing_keys": list(incompatible.missing_keys),
-        "unexpected_keys": list(incompatible.unexpected_keys),
+        "pair_encoding": pair_encoding,
+        "outputs_probabilities": False,
     }
+    _warn_if_order_dependent(info, path)
+    return model, info
+
+
+def _warn_if_order_dependent(info: dict[str, Any], path: Path) -> None:
+    if info.get("pair_encoding") != "add":
+        info["note"] = (
+            "first-release classifier with concatenated (order-dependent) pair encoding; scores are symmetrised as "
+            "[C(h_i, h_j) + C(h_j, h_i)] / 2. Retrain with --train-edge-classifier for the revised additive classifier."
+        )
+        warnings.warn(f"{path}: {info['note']}", RuntimeWarning, stacklevel=3)
+
+
+def pair_encoding_of(model: nn.Module) -> str:
+    return str(getattr(model, "pair_encoding", "concat"))
 
 
 def edge_model_outputs_probabilities(model: nn.Module) -> bool:
@@ -138,11 +258,23 @@ def edge_model_outputs_probabilities(model: nn.Module) -> bool:
     return False
 
 
-def edge_probabilities(model: nn.Module, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
+def _probabilities(model: nn.Module, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
     output = model(x1, x2)
     if edge_model_outputs_probabilities(model):
         return output.float()
     return torch.sigmoid(output).float()
+
+
+def edge_probabilities(model: nn.Module, x1: torch.Tensor, x2: torch.Tensor) -> torch.Tensor:
+    """Symmetric pair score s(i, j) = [C(h_i, h_j) + C(h_j, h_i)] / 2 (a single pass for the additive encoding)."""
+    if pair_encoding_of(model) == "add":
+        return _probabilities(model, x1, x2)
+    return 0.5 * (_probabilities(model, x1, x2) + _probabilities(model, x2, x1))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Edge sets and negative sampling
+# ----------------------------------------------------------------------------------------------------------------------
 
 
 def unique_undirected_edge_index(
@@ -150,7 +282,7 @@ def unique_undirected_edge_index(
     remove_self_loops: bool = True,
 ) -> torch.Tensor:
     if edge_index.numel() == 0:
-        return edge_index
+        return torch.empty((2, 0), dtype=torch.long)
 
     src = edge_index[0].cpu().long()
     dst = edge_index[1].cpu().long()
@@ -167,53 +299,114 @@ def unique_undirected_edge_index(
     return unique_pairs.t().contiguous()
 
 
+def pair_codes(edge_index: torch.Tensor | np.ndarray, num_nodes: int) -> np.ndarray:
+    """Integer code min(i, j) * n + max(i, j) of each unordered pair."""
+    pairs = edge_index.cpu().numpy() if torch.is_tensor(edge_index) else np.asarray(edge_index)
+    if pairs.size == 0:
+        return np.empty(0, dtype=np.int64)
+    src = pairs[0].astype(np.int64)
+    dst = pairs[1].astype(np.int64)
+    return np.minimum(src, dst) * int(num_nodes) + np.maximum(src, dst)
+
+
+def _in_sorted(codes: np.ndarray, sorted_codes: np.ndarray) -> np.ndarray:
+    if sorted_codes.size == 0:
+        return np.zeros(codes.shape, dtype=bool)
+    position = np.minimum(np.searchsorted(sorted_codes, codes), sorted_codes.size - 1)
+    return sorted_codes[position] == codes
+
+
+def draw_negative_pairs(
+    count: int,
+    num_nodes: int,
+    known_codes: np.ndarray,
+    rng: np.random.Generator,
+    unique: bool = False,
+) -> np.ndarray:
+    """Draw ``count`` pairs (i < j) uniformly from the pairs that are not known interactions.
+
+    ``known_codes`` must be sorted (see :func:`pair_codes`). Self pairs are never drawn. With ``unique=True`` the
+    pairs are distinct; otherwise they are independent draws.
+    """
+    count = int(count)
+    if count <= 0:
+        return np.empty((0, 2), dtype=np.int64)
+    total = num_nodes * (num_nodes - 1) // 2
+    # Counting the distinct known pairs is O(E); skip it in the per-batch training draws (unique=False), where it is
+    # only needed when the known pairs could cover every pair.
+    if unique or known_codes.size >= total:
+        distinct = int(known_codes.size and 1 + np.count_nonzero(known_codes[1:] != known_codes[:-1]))
+        available = total - distinct
+        if available <= 0 or (unique and available < count):
+            raise ValueError(
+                f"Cannot draw {count} negative pairs: only {max(available, 0)} non-interacting pairs among "
+                f"{num_nodes} nodes."
+            )
+
+    collected = np.empty((0, 2), dtype=np.int64)
+    collected_codes = np.empty(0, dtype=np.int64)
+    for _ in range(1000):
+        need = count - len(collected)
+        if need <= 0:
+            break
+        draw = rng.integers(0, num_nodes, size=(2 * need + 16, 2), dtype=np.int64)
+        a = draw.min(axis=1)
+        b = draw.max(axis=1)
+        codes = a * num_nodes + b
+        keep = (a != b) & ~_in_sorted(codes, known_codes)
+        pairs = np.stack((a[keep], b[keep]), axis=1)
+        codes = codes[keep]
+        if unique:
+            _, first = np.unique(codes, return_index=True)
+            first = np.sort(first)  # keep the random draw order
+            pairs, codes = pairs[first], codes[first]
+            keep_new = ~np.isin(codes, collected_codes)
+            pairs, codes = pairs[keep_new], codes[keep_new]
+            collected_codes = np.concatenate((collected_codes, codes))
+        collected = np.concatenate((collected, pairs), axis=0)
+    if len(collected) < count:
+        raise RuntimeError(f"Could not draw {count} negative pairs after 1000 rounds.")
+    return collected[:count]
+
+
 def sample_negative_edges(
     positive_edge_index: torch.Tensor,
     num_nodes: int,
     num_neg_samples: int,
+    seed: int | None = None,
 ) -> torch.Tensor:
-    sampled = negative_sampling(
-        edge_index=positive_edge_index,
-        num_nodes=num_nodes,
-        num_neg_samples=max(num_neg_samples * 2, num_neg_samples),
-    )
-    unique_negative = unique_undirected_edge_index(sampled, remove_self_loops=True)
-    if unique_negative.size(1) >= num_neg_samples:
-        return unique_negative[:, :num_neg_samples]
-
-    extra_needed = num_neg_samples - unique_negative.size(1)
-    extra_sampled = negative_sampling(
-        edge_index=positive_edge_index,
-        num_nodes=num_nodes,
-        num_neg_samples=max(extra_needed * 4, extra_needed),
-    )
-    combined = torch.cat((unique_negative, unique_undirected_edge_index(extra_sampled, remove_self_loops=True)), dim=1)
-    combined = unique_undirected_edge_index(combined, remove_self_loops=True)
-    return combined[:, :num_neg_samples]
+    """Distinct negative pairs (i < j) drawn uniformly from the non-interacting pairs, as a [2, k] tensor."""
+    known = np.sort(pair_codes(positive_edge_index, num_nodes))
+    pairs = draw_negative_pairs(num_neg_samples, num_nodes, known, np.random.default_rng(seed), unique=True)
+    return torch.as_tensor(pairs.T.copy(), dtype=torch.long)
 
 
-def build_edge_dataset(
-    node_embeddings: torch.Tensor,
-    positive_edge_index: torch.Tensor,
-    negative_ratio: float = 1.0,
-) -> tuple[EdgePairDataset, dict[str, int]]:
-    positive_edge_index = unique_undirected_edge_index(positive_edge_index, remove_self_loops=True)
-    num_pos = int(positive_edge_index.size(1))
-    num_neg = max(1, int(round(num_pos * negative_ratio)))
-    negative_edge_index = sample_negative_edges(positive_edge_index, node_embeddings.size(0), num_neg)
+# ----------------------------------------------------------------------------------------------------------------------
+# Training
+# ----------------------------------------------------------------------------------------------------------------------
 
-    edge_index = torch.cat((positive_edge_index, negative_edge_index), dim=1)
-    labels = torch.cat(
-        (
-            torch.ones(positive_edge_index.size(1), dtype=torch.float32),
-            torch.zeros(negative_edge_index.size(1), dtype=torch.float32),
-        ),
-        dim=0,
-    )
-    dataset = EdgePairDataset(node_embeddings=node_embeddings, edge_index=edge_index, labels=labels)
-    return dataset, {
-        "positive_edges": positive_edge_index.size(1),
-        "negative_edges": negative_edge_index.size(1),
+
+def _split_positive_pairs(
+    positive_pairs: np.ndarray, val_fraction: float, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    if not 0.0 <= val_fraction < 1.0:
+        raise ValueError("val_fraction must be in [0, 1).")
+    order = rng.permutation(len(positive_pairs))
+    n_val = int(round(val_fraction * len(positive_pairs)))
+    if val_fraction > 0 and n_val == 0 and len(positive_pairs) > 1:
+        n_val = 1
+    return positive_pairs[order[n_val:]], positive_pairs[order[:n_val]]
+
+
+def _ranking_metrics(labels: np.ndarray, scores: np.ndarray) -> dict[str, float]:
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    if labels.size == 0 or labels.min() == labels.max():
+        return {"auroc": float("nan"), "auprc": float("nan"), "auprc_random": float(labels.mean()) if labels.size else float("nan")}
+    return {
+        "auroc": float(roc_auc_score(labels, scores)),
+        "auprc": float(average_precision_score(labels, scores)),
+        "auprc_random": float(labels.mean()),
     }
 
 
@@ -222,54 +415,94 @@ def train_edge_classifier(
     positive_edge_index: torch.Tensor,
     device: torch.device,
     lr: float = 1e-3,
-    batch_size: int = 512,
-    max_epochs: int = 1000,
-    patience: int = 50,
+    batch_size: int = 8192,
+    max_epochs: int = 30,
+    patience: int = 5,
     negative_ratio: float = 1.0,
-    log_every: int = 10,
+    log_every: int = 1,
+    pair_encoding: str = DEFAULT_PAIR_ENCODING,
+    val_fraction: float = 0.1,
+    seed: int = 12,
 ) -> tuple[EdgeMLP, dict[str, Any]]:
-    dataset, edge_counts = build_edge_dataset(
-        node_embeddings=node_embeddings,
-        positive_edge_index=positive_edge_index,
-        negative_ratio=negative_ratio,
-    )
-    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=0)
+    """Train the pair classifier on the input network.
 
-    model = EdgeMLP(embedding_dim=node_embeddings.size(1)).to(device)
+    ``val_fraction`` of the input pairs is held out from training; together with ``negative_ratio`` times as many
+    fixed negatives it is used for early stopping (validation loss) and for the held-out AUROC / AUPRC in the summary.
+    With ``val_fraction=0`` the model trains for ``max_epochs`` epochs on every pair. Training negatives are redrawn for
+    every batch and are never a known pair (including the held-out ones).
+    """
+    rng = np.random.default_rng(seed)
+    num_nodes = int(node_embeddings.size(0))
+    positives = unique_undirected_edge_index(positive_edge_index, remove_self_loops=True).t().numpy()
+    if len(positives) == 0:
+        raise ValueError("The input network has no edges; the edge classifier cannot be trained.")
+    known_codes = np.sort(pair_codes(positives.T, num_nodes))
+    train_pairs, val_pairs = _split_positive_pairs(positives, val_fraction, rng)
+
+    # both orders of every training pair
+    train_both = np.concatenate((train_pairs, train_pairs[:, ::-1]), axis=0)
+    val_negatives = draw_negative_pairs(
+        int(round(len(val_pairs) * negative_ratio)), num_nodes, known_codes, rng, unique=True
+    ) if len(val_pairs) else np.empty((0, 2), dtype=np.int64)
+
+    embeddings = node_embeddings.detach().float().to(device)
+    torch.manual_seed(seed)
+    model = EdgeMLP(embedding_dim=int(embeddings.size(1)), pair_encoding=pair_encoding).to(device)
     criterion = nn.BCEWithLogitsLoss()
     optimizer = optim.Adam(model.parameters(), lr=lr)
 
+    def _val_loss_and_scores() -> tuple[float, np.ndarray, np.ndarray]:
+        pairs = np.concatenate((val_pairs, val_negatives), axis=0)
+        labels = np.concatenate((np.ones(len(val_pairs)), np.zeros(len(val_negatives)))).astype(np.float32)
+        index = torch.as_tensor(pairs.T.copy(), dtype=torch.long)
+        model.eval()
+        with torch.no_grad():
+            scores = score_edge_index(model, embeddings, index, device=device).numpy()
+        clipped = np.clip(scores, 1e-7, 1 - 1e-7)
+        loss = float(-np.mean(labels * np.log(clipped) + (1 - labels) * np.log(1 - clipped)))
+        return loss, labels, scores
+
     best_state = deepcopy(model.state_dict())
     best_epoch = 0
-    best_loss = float("inf")
+    best_val_loss = float("inf")
     patience_counter = 0
     history: list[dict[str, float]] = []
+    use_validation = len(val_pairs) > 0
 
     for epoch in range(1, max_epochs + 1):
         model.train()
         epoch_loss = 0.0
         sample_count = 0
-
-        for x1_batch, x2_batch, label_batch in dataloader:
-            x1_batch = x1_batch.to(device)
-            x2_batch = x2_batch.to(device)
-            label_batch = label_batch.to(device)
-
+        order = rng.permutation(len(train_both))
+        for start in range(0, len(order), batch_size):
+            pos = train_both[order[start : start + batch_size]]
+            neg = draw_negative_pairs(int(round(len(pos) * negative_ratio)), num_nodes, known_codes, rng)
+            pairs = torch.as_tensor(np.concatenate((pos, neg), axis=0), dtype=torch.long, device=device)
+            labels = torch.cat(
+                (torch.ones(len(pos), device=device), torch.zeros(len(neg), device=device))
+            )
             optimizer.zero_grad()
-            logits = model(x1_batch, x2_batch)
-            loss = criterion(logits, label_batch)
+            logits = model(embeddings[pairs[:, 0]], embeddings[pairs[:, 1]])
+            loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
+            epoch_loss += float(loss.item()) * int(labels.numel())
+            sample_count += int(labels.numel())
 
-            batch_size_now = int(label_batch.numel())
-            epoch_loss += float(loss.item()) * batch_size_now
-            sample_count += batch_size_now
+        record = {"epoch": float(epoch), "train_loss": epoch_loss / max(sample_count, 1)}
+        if use_validation:
+            val_loss, _, _ = _val_loss_and_scores()
+            record["val_loss"] = val_loss
+            improved = val_loss < best_val_loss
+        else:
+            improved = True
+        history.append(record)
+        if log_every > 0 and (epoch == 1 or epoch % log_every == 0):
+            extra = f", val loss {record['val_loss']:.4f}" if use_validation else ""
+            print(f"Edge classifier epoch {epoch:03d}: train loss {record['train_loss']:.4f}{extra}", flush=True)
 
-        mean_loss = epoch_loss / max(sample_count, 1)
-        history.append({"epoch": float(epoch), "loss": mean_loss})
-
-        if mean_loss < best_loss:
-            best_loss = mean_loss
+        if improved:
+            best_val_loss = record.get("val_loss", float("nan"))
             best_epoch = epoch
             best_state = deepcopy(model.state_dict())
             patience_counter = 0
@@ -278,36 +511,56 @@ def train_edge_classifier(
             if patience_counter >= patience:
                 break
 
-        if log_every > 0 and (epoch == 1 or epoch % log_every == 0):
-            print(f"Epoch {epoch:04d}, Edge Loss: {mean_loss:.4f}")
-
     model.load_state_dict(best_state)
-    summary = {
-        "best_epoch": best_epoch,
-        "best_loss": best_loss,
+    model.eval()
+    summary: dict[str, Any] = {
+        "pair_encoding": pair_encoding,
+        "seed": int(seed),
+        "learning_rate": float(lr),
+        "batch_size": int(batch_size),
+        "max_epochs": int(max_epochs),
+        "patience": int(patience),
+        "negative_ratio": float(negative_ratio),
+        "negatives": "uniform over non-interacting pairs, redrawn every batch; never a known pair",
+        "val_fraction": float(val_fraction),
+        "positive_pairs": int(len(positives)),
+        "train_positive_pairs": int(len(train_pairs)),
+        "val_positive_pairs": int(len(val_pairs)),
+        "val_negative_pairs": int(len(val_negatives)),
+        "best_epoch": int(best_epoch),
+        "best_val_loss": best_val_loss,
         "history": history,
-        **edge_counts,
     }
+    if use_validation:
+        _, labels, scores = _val_loss_and_scores()
+        summary["val_metrics"] = _ranking_metrics(labels, scores)
+    # unordered pairs held out from training, for the known-edge score table
+    summary["_val_pairs"] = val_pairs
     return model, summary
 
 
+# ----------------------------------------------------------------------------------------------------------------------
+# Scoring and refinement
+# ----------------------------------------------------------------------------------------------------------------------
+
+
 def score_edge_index(
-    model: EdgeMLP,
+    model: nn.Module,
     node_embeddings: torch.Tensor,
     edge_index: torch.Tensor,
     device: torch.device,
-    batch_size: int = 16384,
+    batch_size: int = 262144,
 ) -> torch.Tensor:
+    """Symmetric scores of the pairs in ``edge_index`` ([2, k])."""
     model.eval()
     scores: list[torch.Tensor] = []
     edge_pairs = edge_index.t().contiguous().cpu()
+    embeddings = node_embeddings.to(device)
 
     with torch.no_grad():
         for start in range(0, edge_pairs.size(0), batch_size):
-            batch_pairs = edge_pairs[start : start + batch_size]
-            x1 = node_embeddings[batch_pairs[:, 0]].to(device)
-            x2 = node_embeddings[batch_pairs[:, 1]].to(device)
-            probs = edge_probabilities(model, x1, x2).cpu()
+            batch_pairs = edge_pairs[start : start + batch_size].to(device)
+            probs = edge_probabilities(model, embeddings[batch_pairs[:, 0]], embeddings[batch_pairs[:, 1]]).cpu()
             scores.append(probs)
 
     if not scores:
@@ -315,46 +568,55 @@ def score_edge_index(
     return torch.cat(scores, dim=0)
 
 
-def infer_candidate_edges(
-    model: EdgeMLP,
+def iter_all_pair_scores(
+    model: nn.Module,
     node_embeddings: torch.Tensor,
     device: torch.device,
-    threshold: float = 0.8,
-    batch_size: int = 16384,
+    max_pairs_per_block: int = 2_000_000,
+) -> Iterator[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    """Yield (src, dst, score) blocks covering every unordered pair i < j once."""
+    num_nodes = int(node_embeddings.size(0))
+    embeddings = node_embeddings.to(device)
+    model.eval()
+    row = 0
+    with torch.no_grad():
+        while row < num_nodes - 1:
+            rows: list[int] = []
+            count = 0
+            while row < num_nodes - 1 and (not rows or count + (num_nodes - 1 - row) <= max_pairs_per_block):
+                rows.append(row)
+                count += num_nodes - 1 - row
+                row += 1
+            src = torch.cat([torch.full((num_nodes - 1 - r,), r, dtype=torch.long) for r in rows])
+            dst = torch.cat([torch.arange(r + 1, num_nodes, dtype=torch.long) for r in rows])
+            scores = edge_probabilities(model, embeddings[src.to(device)], embeddings[dst.to(device)]).cpu()
+            yield src, dst, scores
+
+
+def infer_candidate_edges(
+    model: nn.Module,
+    node_embeddings: torch.Tensor,
+    device: torch.device,
+    threshold: float = DEFAULT_ADD_THRESHOLD,
+    batch_size: int = 2_000_000,
     export_score_matrix: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, np.ndarray | None]:
+    """All unordered pairs i < j with symmetric score > ``threshold`` (known pairs included; filter them afterwards)."""
     num_nodes = int(node_embeddings.size(0))
     selected_src: list[torch.Tensor] = []
     selected_dst: list[torch.Tensor] = []
     selected_prob: list[torch.Tensor] = []
     score_matrix = np.zeros((num_nodes, num_nodes), dtype=np.float32) if export_score_matrix else None
 
-    model.eval()
-    with torch.no_grad():
-        for src in range(num_nodes - 1):
-            all_dst = torch.arange(src + 1, num_nodes, dtype=torch.long)
-            if all_dst.numel() == 0:
-                continue
-
-            for start in range(0, all_dst.numel(), batch_size):
-                batch_dst = all_dst[start : start + batch_size]
-                batch_src = torch.full_like(batch_dst, fill_value=src)
-                x1 = node_embeddings[batch_src].to(device)
-                x2 = node_embeddings[batch_dst].to(device)
-                probs = edge_probabilities(model, x1, x2).cpu()
-
-                if score_matrix is not None:
-                    src_idx = int(src)
-                    dst_idx = batch_dst.numpy()
-                    prob_np = probs.numpy()
-                    score_matrix[src_idx, dst_idx] = prob_np
-                    score_matrix[dst_idx, src_idx] = prob_np
-
-                keep_mask = probs >= threshold
-                if keep_mask.any():
-                    selected_src.append(batch_src[keep_mask].cpu())
-                    selected_dst.append(batch_dst[keep_mask].cpu())
-                    selected_prob.append(probs[keep_mask])
+    for src, dst, probs in iter_all_pair_scores(model, node_embeddings, device, max_pairs_per_block=batch_size):
+        if score_matrix is not None:
+            score_matrix[src.numpy(), dst.numpy()] = probs.numpy()
+            score_matrix[dst.numpy(), src.numpy()] = probs.numpy()
+        keep_mask = probs > threshold
+        if keep_mask.any():
+            selected_src.append(src[keep_mask])
+            selected_dst.append(dst[keep_mask])
+            selected_prob.append(probs[keep_mask])
 
     if not selected_src:
         return torch.empty((2, 0), dtype=torch.long), torch.empty(0, dtype=torch.float32), score_matrix
@@ -364,18 +626,27 @@ def infer_candidate_edges(
     return new_edge_index, new_edge_probs, score_matrix
 
 
+def removed_edge_mask(known_edge_scores: torch.Tensor, remove_threshold: float = DEFAULT_REMOVE_THRESHOLD) -> torch.Tensor:
+    """Input pairs removed from the refined network: symmetric score < ``remove_threshold``."""
+    return known_edge_scores < remove_threshold
+
+
 def save_new_edges_csv(
     path: str | Path,
     edge_index: torch.Tensor,
     edge_probabilities: torch.Tensor | None = None,
+    node_ids: list[str] | None = None,
 ) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    payload: dict[str, Any] = {
-        "node1": edge_index[0].cpu().numpy() if edge_index.numel() else np.array([], dtype=np.int64),
-        "node2": edge_index[1].cpu().numpy() if edge_index.numel() else np.array([], dtype=np.int64),
-    }
+    node1 = edge_index[0].cpu().numpy() if edge_index.numel() else np.array([], dtype=np.int64)
+    node2 = edge_index[1].cpu().numpy() if edge_index.numel() else np.array([], dtype=np.int64)
+    payload: dict[str, Any] = {"node1": node1, "node2": node2}
+    if node_ids is not None:
+        ids = np.asarray(node_ids, dtype=object)
+        payload["node1_id"] = ids[node1] if node1.size else np.array([], dtype=object)
+        payload["node2_id"] = ids[node2] if node2.size else np.array([], dtype=object)
     if edge_probabilities is not None:
         payload["probability"] = edge_probabilities.cpu().numpy()
 

@@ -8,12 +8,30 @@ git lfs pull
 
 Bundled checkpoints:
 
-- `bulk/human_known_seed12.pth`: human known-protein bulk model.
+- `bulk/human_known_seed12.pth`: human known-protein bulk model of the revised manuscript (Figure 2, seed 12), trained on the original network
+  `data/networks/human_ppi_unknown.csv` with the corrected inputs; with the package defaults it gives KD Pearson r 0.959 and R² 0.884 on all
+  7,132 proteins.
+- `bulk/human_known_seed12_strictppi.pth`: the first-release human known-protein model, trained on the strict STRING network
+  `data/networks/human_ppi_known.csv` (kept for comparison; pass it with `--checkpoint-path` together with `--ppi-csv data/networks/human_ppi_known.csv`).
 - `bulk/human_unknown_seed0.pth`: human unknown-protein bulk model.
-- `bulk/mouse_known_seed5.pth`: mouse known-protein bulk model.
+- `bulk/mouse_known_seed7.pth`: mouse known-protein bulk model of the revised manuscript (Figure 2, seed 7), trained with the corrected
+  KD pausing column of `data/bulk/mouse_reference.csv`; with the package defaults it gives KD Pearson r 0.943 and R² 0.889 on all 7,594
+  proteins.
+- `bulk/mouse_known_seed5.pth`: the first-release mouse known-protein model (trained with the uncorrected KD pausing column).
 - `bulk/mouse_unknown_seed1.pth`: mouse unknown-protein bulk model.
-- `ppi/human_edge_classifier.pth`: archived human PPI edge-classifier output.
-- `ppi/mouse_edge_classifier.pth`: archived mouse PPI edge-classifier output.
+- `ppi/human_edge_classifier.pth`, `ppi/mouse_edge_classifier.pth`: the default edge classifiers used by Module C
+  without `--train-edge-classifier`, trained with the revised Module C procedure
+  (`scripts/run_module_c.py --condition KD --seed 12 --train-edge-classifier`; additive pair encoding h_i + h_j,
+  negatives drawn uniformly from non-interacting pairs, 10% of the input interactions held out for early stopping).
+  Human: `bulk/human_known_seed12.pth` on `data/networks/human_ppi_unknown.csv` (held-out AUROC 0.790, AUPRC 0.797;
+  13,659 added and 77,144 removed interactions at add > 0.97 / remove < 0.2). Mouse: `bulk/mouse_known_seed7.pth` on
+  `data/networks/mouse_ppi_known.csv` (held-out AUROC 0.827, AUPRC 0.828; 24,418 added, 62,942 removed). Training and
+  the all-pairs scan took about 4 minutes on one CPU.
+- `ppi/human_edge_classifier_strictppi.pth`: first-release human edge classifier (strict network,
+  `bulk/human_known_seed12_strictppi.pth`; pair encoding concat(h_i, h_j), MLP 64-32-1 with a sigmoid output).
+- `ppi/mouse_edge_classifier_firstrelease.pth`: first-release mouse edge classifier (`bulk/mouse_known_seed5.pth`; same
+  concatenation architecture). The package averages both pair orders when scoring the first-release classifiers and
+  prints a warning.
 - `single_cell/bulk_self_learning.pth`: Module D phase0 initialization checkpoint.
 - `single_cell/bulk_self_learning_full.pth`: full phase0 self-learning checkpoint.
 - `single_cell/pseudobulk_finetuned.pth`: phase1 pseudobulk fine-tuned checkpoint.

@@ -32,8 +32,10 @@ def run_recipe_pipeline(
     bulk_max_epochs: int = 3000,
     bulk_patience: int = 200,
     bulk_learning_rate: float = 7e-2,
-    edge_max_epochs: int = 1000,
-    edge_patience: int = 50,
+    edge_max_epochs: int = 30,
+    edge_patience: int = 5,
+    ppi_add_threshold: float = 0.97,
+    ppi_remove_threshold: float = 0.2,
     train_edge_classifier: bool = False,
     edge_checkpoint_path: str | Path | None = None,
     candidate_edge_csv: str | Path | None = None,
@@ -105,8 +107,11 @@ def run_recipe_pipeline(
             learning_rate=bulk_learning_rate,
         )
     if "C" in normalized_modules:
-        module_a_checkpoint = output_root / "module_a" / "model.pth"
-        bulk_checkpoint_path = module_a_checkpoint if module_a_checkpoint.exists() else None
+        # Use the Module A model of this run only if Module A trained one now; a model.pth left in the output folder
+        # by an earlier run (other species, columns or split) is never reused. Otherwise the bundled checkpoint is used.
+        module_a_summary = summary.get("A") if isinstance(summary.get("A"), dict) else {}
+        trained_checkpoint = (module_a_summary.get("training") or {}).get("trained_checkpoint")
+        bulk_checkpoint_path = Path(trained_checkpoint) if trained_checkpoint else None
         summary["C"] = run_ppi_refinement(
             species=species,
             condition_name=condition,
@@ -122,6 +127,8 @@ def run_recipe_pipeline(
             use_pause=use_bulk_pause,
             edge_max_epochs=edge_max_epochs,
             edge_patience=edge_patience,
+            add_threshold=ppi_add_threshold,
+            remove_threshold=ppi_remove_threshold,
             train_edge_classifier=train_edge_classifier,
             edge_checkpoint_path=edge_checkpoint_path,
             candidate_edge_csv=candidate_edge_csv,

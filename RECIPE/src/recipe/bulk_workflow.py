@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import pickle
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,7 @@ from .bulk_data import split_index_tensor
 from .bulk_regression import (
     BulkConditionSpec,
     evaluate_graph_regression,
+    inverse_scale_values,
     load_bulk_dataframe,
     build_bulk_graph_from_dataframe,
     predict_bulk_outputs,
@@ -46,9 +49,9 @@ def _check_bulk_input_files(config: BulkTaskConfig) -> None:
 
     details = "; ".join(f"{name}={path}" for name, path in missing)
     extra = ""
-    if config.species.lower() == "human" and config.task.lower() == "unknown":
+    if config.species.lower() == "human" and Path(config.ppi_csv).name == "human_ppi_unknown.csv":
         extra = (
-            " The human unknown workflow requires the external PPI graph "
+            " The human bulk workflows (known and unknown proteins) require the external PPI graph "
             "`data/networks/human_ppi_unknown.csv` (about 97 MiB after extraction). "
             "Download instructions: https://github.com/mcgilldinglab/RECIPE/blob/main/RECIPE/docs/data.md"
         )
@@ -118,7 +121,19 @@ def build_labeled_splits(target_tensor: torch.Tensor, seed: int) -> BulkSplitBun
     return BulkSplitBundle(train_idx=train_idx, val_idx=val_idx, test_idx=test_idx, pool_idx=pool_idx)
 
 
-def load_labeled_splits_from_csv(split_csv: str | Path, node_count: int) -> BulkSplitBundle:
+def _strip_version(values) -> np.ndarray:
+    return np.asarray([str(value).split(".")[0] for value in values], dtype=object)
+
+
+def load_labeled_splits_from_csv(
+    split_csv: str | Path,
+    node_count: int,
+    transcript_ids: list[str] | None = None,
+    target_values: np.ndarray | None = None,
+) -> BulkSplitBundle:
+    """Read a split CSV. When ``transcript_ids`` is given and the CSV has a ``transcript_id`` column, the rows must
+    describe the same transcripts in the same node order (version suffixes ignored). When ``target_values`` is given,
+    every train/val/test node must have a finite, non-zero target."""
     split_df = pd.read_csv(split_csv)
     if "split" not in split_df.columns:
         raise ValueError(f"Split CSV must include a 'split' column: {split_csv}")
@@ -135,7 +150,31 @@ def load_labeled_splits_from_csv(split_csv: str | Path, node_count: int) -> Bulk
     if node_indices.min(initial=0) < 0 or node_indices.max(initial=-1) >= node_count:
         raise ValueError(f"Split CSV has node_index values outside 0..{node_count - 1}: {split_csv}")
 
+    if len(np.unique(node_indices)) != len(node_indices):
+        raise ValueError(f"Split CSV has duplicated node_index values: {split_csv}")
+
+    if transcript_ids is not None and "transcript_id" in split_df.columns:
+        expected = _strip_version(np.asarray(transcript_ids, dtype=object)[node_indices])
+        observed = _strip_version(split_df["transcript_id"].to_numpy())
+        mismatch = np.flatnonzero(expected != observed)
+        if mismatch.size:
+            first = int(mismatch[0])
+            raise ValueError(
+                f"Split CSV {split_csv} does not match the reference table: {mismatch.size} rows have a different "
+                f"transcript_id (first: row {first}, split {observed[first]!r} vs reference {expected[first]!r})."
+            )
+
     split_labels = split_df["split"].astype(str).str.lower().to_numpy()
+
+    if target_values is not None:
+        targets = np.asarray(target_values, dtype=np.float64).reshape(-1)[node_indices]
+        assigned = np.isin(split_labels, ["train", "val", "test"])
+        invalid = assigned & ~(np.isfinite(targets) & ~np.isclose(targets, 0.0))
+        if invalid.any():
+            raise ValueError(
+                f"Split CSV {split_csv} assigns {int(invalid.sum())} node(s) with a missing or zero target to "
+                "train/val/test for the selected target column; relabel them as 'unlabeled'."
+            )
 
     def _indices_for(label: str) -> torch.Tensor:
         return torch.tensor(node_indices[split_labels == label], dtype=torch.long)
@@ -150,9 +189,25 @@ def load_labeled_splits_from_csv(split_csv: str | Path, node_count: int) -> Bulk
     )
 
 
+def _torch_load_checkpoint(checkpoint_path: Path, device: torch.device):
+    """Load tensors only (``weights_only=True``); fall back to unpickling a full model object only for old,
+    trusted checkpoints, with a warning."""
+    try:
+        return torch.load(checkpoint_path, map_location=device, weights_only=True)
+    except (pickle.UnpicklingError, RuntimeError, AttributeError):
+        warnings.warn(
+            f"{checkpoint_path} is not a plain state dict; unpickling it as a full model object. Only load trusted files.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return torch.load(checkpoint_path, map_location=device, weights_only=False)
+
+
 def load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torch.device) -> torch.nn.Module:
-    payload = torch.load(checkpoint_path, map_location=device)
+    payload = _torch_load_checkpoint(checkpoint_path, device)
+    metadata = None
     if isinstance(payload, dict) and "state_dict" in payload:
+        metadata = payload.get("recipe_metadata")
         payload = payload["state_dict"]
     if hasattr(payload, "state_dict"):
         payload = payload.state_dict()
@@ -163,24 +218,109 @@ def load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torc
         clean_key = key[7:] if key.startswith("module.") else key
         clean_state[clean_key] = value
     clean_state, remapped_keys = remap_legacy_rbulk_state_dict(clean_state)
-    incompatible = model.load_state_dict(clean_state, strict=False)
+    try:
+        model.load_state_dict(clean_state, strict=True)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"Checkpoint {checkpoint_path} does not fit the model built for these inputs (for example a different "
+            "sequence-embedding width or another architecture). Train a new model with --train or pass a matching "
+            f"--checkpoint-path.\n{exc}"
+        ) from exc
     load_report = {
         "path": str(checkpoint_path),
         "loaded_key_count": int(len(clean_state)),
         "remapped_legacy_key_count": int(len(remapped_keys)),
         "remapped_legacy_keys": remapped_keys,
-        "missing_keys": list(incompatible.missing_keys),
-        "unexpected_keys": list(incompatible.unexpected_keys),
+        "missing_keys": [],
+        "unexpected_keys": [],
+        "recipe_metadata": metadata,
     }
     setattr(model, "_recipe_load_report", load_report)
-    if load_report["missing_keys"] or load_report["unexpected_keys"]:
+    return model
+
+
+def split_record(splits: BulkSplitBundle) -> dict[str, Any]:
+    """Node indices of a split and a short hash, stored in checkpoints trained by RECIPE."""
+    record: dict[str, Any] = {}
+    digest = hashlib.sha256()
+    for name in ("train", "val", "test"):
+        indices = np.sort(getattr(splits, f"{name}_idx").cpu().numpy().astype(np.int64))
+        record[f"{name}_idx"] = indices.tolist()
+        digest.update(name.encode())
+        digest.update(indices.tobytes())
+    record["sha256"] = digest.hexdigest()[:16]
+    return record
+
+
+def check_checkpoint_split(metadata: dict[str, Any] | None, splits: BulkSplitBundle) -> dict[str, Any]:
+    """Compare the split used for evaluation with the split recorded in a checkpoint (H3)."""
+    current = split_record(splits)
+    if not metadata or "split" not in metadata:
+        return {
+            "status": "unverified",
+            "note": (
+                "the checkpoint has no split record, so the code cannot verify that the val/test nodes of this split "
+                "were held out when it was trained; the reported val/test metrics are held-out estimates only if the "
+                "checkpoint was trained on this split."
+            ),
+            "evaluation_split_sha256": current["sha256"],
+        }
+    recorded = metadata["split"]
+    trained_on = set(recorded.get("train_idx", []))
+    leaked = {name: int(len(trained_on.intersection(current[f"{name}_idx"]))) for name in ("val", "test")}
+    status = "match" if recorded.get("sha256") == current["sha256"] else ("overlap" if any(leaked.values()) else "different")
+    report = {
+        "status": status,
+        "checkpoint_split_sha256": recorded.get("sha256"),
+        "evaluation_split_sha256": current["sha256"],
+        "val_nodes_in_checkpoint_training": leaked["val"],
+        "test_nodes_in_checkpoint_training": leaked["test"],
+    }
+    if status == "overlap":
         warnings.warn(
-            f"Checkpoint loaded with key mismatch for {checkpoint_path}: "
-            f"{len(load_report['missing_keys'])} missing, {len(load_report['unexpected_keys'])} unexpected.",
+            f"{leaked['test']} test and {leaked['val']} validation nodes of this split were training nodes of the "
+            "checkpoint; their metrics are not held-out estimates.",
             RuntimeWarning,
             stacklevel=2,
         )
-    return model
+    return report
+
+
+def custom_input_overrides(
+    species: str,
+    task: str,
+    data_root: str | Path | None = None,
+    model_root: str | Path | None = None,
+    reference_csv: str | Path | None = None,
+    sequence_npy: str | Path | None = None,
+    ppi_csv: str | Path | None = None,
+    pause_csv: str | Path | None = None,
+) -> list[str]:
+    """Names of the input files that differ from the species defaults (after ``data_root`` relocation)."""
+    base = with_bulk_input_paths(get_bulk_task_config(task=task, species=species), data_root=data_root, model_root=model_root)
+    custom: list[str] = []
+    for name, value, default in (
+        ("reference_csv", reference_csv, base.reference_csv),
+        ("sequence_npy", sequence_npy, base.sequence_npy),
+        ("ppi_csv", ppi_csv, base.ppi_csv),
+        ("pause_csv", pause_csv, base.pause_csv),
+    ):
+        if value is None:
+            continue
+        if default is None or Path(value).expanduser().resolve() != Path(default).expanduser().resolve():
+            custom.append(name)
+    return custom
+
+
+def require_checkpoint_for_custom_inputs(custom: list[str], species: str, task: str) -> None:
+    if custom:
+        raise ValueError(
+            f"Custom input file(s) {', '.join(custom)} were given without --train or an explicit checkpoint. The bundled "
+            f"{species} {task}-protein checkpoint was trained on the RECIPE data and would be applied to your data "
+            "unchanged. Pass --train to train on your data, or --checkpoint-path (Module C: --bulk-checkpoint-path) "
+            "to use a model trained on these inputs. If the files are the RECIPE data in another folder, pass that "
+            "folder with --data-root instead."
+        )
 
 
 def make_bulk_model(data, device: torch.device) -> RBULK:
@@ -195,11 +335,21 @@ def save_bulk_outputs(
     splits: BulkSplitBundle,
     summary: dict[str, Any],
     checkpoint_path: Path | None = None,
+    target_scaled: torch.Tensor | None = None,
 ) -> dict[str, str]:
+    """Write predictions.csv, embeddings.npy and metrics.json.
+
+    predictions.csv has the prediction and the target in both spaces: ``prediction`` / ``target_scaled`` in the
+    model space (log2(value / median + 1) by default; all metrics are computed there) and ``prediction_original`` /
+    ``target`` in the units of the target column.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
 
     pred_vector = predictions.view(-1).numpy()
     target_vector = bulk_df[summary["target_col"]].to_numpy(dtype=np.float32)
+    y_scaling = summary.get("scaling", {}).get("y", {})
+    prediction_original = inverse_scale_values(pred_vector, y_scaling).astype(np.float32) if y_scaling else None
+    target_scaled_vector = target_scaled.view(-1).cpu().numpy() if target_scaled is not None else None
     transcript_ids = (
         bulk_df["transcript_id"].astype(str).tolist()
         if "transcript_id" in bulk_df.columns
@@ -211,15 +361,13 @@ def save_bulk_outputs(
     split_labels[splits.val_idx.numpy()] = "val"
     split_labels[splits.test_idx.numpy()] = "test"
 
-    prediction_df = pd.DataFrame(
-        {
-            "transcript_id": transcript_ids,
-            "prediction": pred_vector,
-            "target": target_vector,
-            "split": split_labels,
-            "is_labeled": split_labels != "unlabeled",
-        }
-    )
+    columns: dict[str, Any] = {"transcript_id": transcript_ids, "prediction": pred_vector}
+    if target_scaled_vector is not None:
+        columns["target_scaled"] = target_scaled_vector
+    if prediction_original is not None:
+        columns["prediction_original"] = prediction_original
+    columns.update({"target": target_vector, "split": split_labels, "is_labeled": split_labels != "unlabeled"})
+    prediction_df = pd.DataFrame(columns)
     prediction_csv = output_dir / "predictions.csv"
     embedding_npy = output_dir / "embeddings.npy"
     metrics_json = output_dir / "metrics.json"
@@ -287,11 +435,26 @@ def run_bulk_module(
     )
     split_csv_path = Path(split_csv).expanduser().resolve() if split_csv else None
     splits = (
-        load_labeled_splits_from_csv(split_csv_path, node_count=int(data.num_nodes))
+        load_labeled_splits_from_csv(
+            split_csv_path,
+            node_count=int(data.num_nodes),
+            transcript_ids=bulk_df["transcript_id"].astype(str).tolist() if "transcript_id" in bulk_df.columns else None,
+            target_values=bulk_df[scaling_summary["target_col"]].to_numpy(dtype=np.float64),
+        )
         if split_csv_path
         else build_labeled_splits(data.y, seed=seed)
     )
+    default_exists = config.default_checkpoint is not None and Path(config.default_checkpoint).exists()
+    if not train and checkpoint_path is None and default_exists:
+        require_checkpoint_for_custom_inputs(
+            custom_input_overrides(
+                species, task, data_root, model_root, reference_csv, sequence_npy, ppi_csv, pause_csv
+            ),
+            species,
+            task,
+        )
     model = make_bulk_model(data, device=device)
+    target_scaled = data.y.detach().cpu().clone()
     data = data.to(device)
 
     checkpoint = Path(checkpoint_path) if checkpoint_path else config.default_checkpoint
@@ -310,11 +473,29 @@ def run_bulk_module(
             log_every=log_every,
         )
         checkpoint = output_dir / "model.pth"
-        torch.save(model.state_dict(), checkpoint)
+        torch.save(
+            {
+                "state_dict": model.state_dict(),
+                "recipe_metadata": {
+                    "species": species,
+                    "task": task,
+                    "condition": condition_name.upper(),
+                    "seed": int(seed),
+                    "expression_col": scaling_summary["expression_col"],
+                    "target_col": scaling_summary["target_col"],
+                    "pause_col": scaling_summary["pause_col"],
+                    "split": split_record(splits),
+                },
+            },
+            checkpoint,
+        )
+        training_summary["trained_checkpoint"] = str(checkpoint)
     else:
         model = load_model_state(model, checkpoint, device=device)
+        load_report = getattr(model, "_recipe_load_report", None) or {}
         training_summary["loaded_checkpoint"] = str(checkpoint)
-        training_summary["checkpoint_load"] = getattr(model, "_recipe_load_report", None)
+        training_summary["checkpoint_load"] = {k: v for k, v in load_report.items() if k != "recipe_metadata"}
+        training_summary["split_check"] = check_checkpoint_split(load_report.get("recipe_metadata"), splits)
 
     predictions, embeddings = predict_bulk_outputs(model, data)
     train_metrics = evaluate_graph_regression(model, data, splits.train_idx.to(device))
@@ -354,6 +535,7 @@ def run_bulk_module(
         splits=splits,
         summary=summary,
         checkpoint_path=checkpoint,
+        target_scaled=target_scaled,
     )
     summary["outputs"] = output_files
     return summary

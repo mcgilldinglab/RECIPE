@@ -29,3 +29,11 @@ KD replicate 2 counts. The bulk table `human_reference.csv` was not affected. In
 
 The code is unchanged; the default NC input (`config.phase0_pause_csv = human_nc2_pause.csv`) now matches the NC Ribo-seq
 column (`rNC2`) and the NC proteomics target. All analyses of the revised manuscript use the corrected files.
+
+## Mouse KD pausing column of the bulk table (revised release)
+
+In `data/bulk/mouse_reference.csv` the KD pausing column `High_Pause_Countsc18ko` of the first release came from a different Ribo-seq
+experiment (Ribo-KO), not from the C18-4 DDX20 knockdown. It now holds the C18-4 knockdown pausing counts: the mean of the KD1 and KD2
+replicates at τ = 3.3 (`scripts/compute_pausing.py` definition), matched row by row on `protein_id_x`. The first-release values agree
+with the corrected ones for 2% of the proteins (Pearson r 0.55). All other columns are unchanged, and the human table was not affected.
+The mouse known-protein model `models/bulk/mouse_known_seed7.pth` was trained with the corrected column.
