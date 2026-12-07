@@ -161,7 +161,7 @@ in the same way and a warning is printed.
 Inputs passed explicitly:
 
 - `${MODEL_ROOT}/bulk/mouse_known_seed7.pth` or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth`
-- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used. This default is the first-release (concatenation) classifier; the classifiers trained with the revised procedure are `${MODEL_ROOT}/ppi/{human,mouse}_edge_classifier_add.pth` (pass with `--edge-checkpoint-path`; see `models/README.md`).
+- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used. The bundled classifiers were trained with this procedure (additive encoding; see `models/README.md`); the first-release concatenation classifiers are kept as `ppi/human_edge_classifier_strictppi.pth` and `ppi/mouse_edge_classifier_firstrelease.pth`.
 - `${DATA_ROOT}/bulk/mouse_reference.csv`
 - `${DATA_ROOT}/bulk/mouse_sequence_known.npy`
 - `${DATA_ROOT}/networks/mouse_ppi_known.csv`
