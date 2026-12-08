@@ -30,7 +30,7 @@ Claims and statistics built on per-cell outputs should be narrowed to match.
 | H1 | High | Cell-level outputs are neither supervised nor evaluated |
 | H2 | High | The Ribo-seq deviation term is fixed, not learned (λ = 1, no training signal) |
 | H3 | High | With the condition module, a condition's effect is one constant per gene, and tests that treat cells as samples are pseudo-replicated |
-| M1 | Medium | The benchmark does not give the baselines RECIPE's features, and the key ablation (gene-level base alone) is missing |
+| M1 | Medium | The benchmark cannot separate RECIPE's extra inputs from the model, and the key ablation (gene-level base alone) is missing |
 | M2 | Medium | Hard-coded defaults have no documented source, so results on split 42 may carry selection bias |
 | L1 | Low | Matching the scale does not address the sparsity of single-cell input (71% zeros per cell vs 11% in the pseudo-bulk) |
 | L2 | Low | The scTranslator comparison still uses the old split |
@@ -150,13 +150,17 @@ Consequences:
 - Leave Arg6h and Leu6h out of analyses that use the condition module, or document that their difference from Rich is zero by design.
 - Report a cross-validated r between the predicted shift and the measured translatome change.
 
-### M1 — The benchmark does not give the baselines RECIPE's features, and the gene-level-base ablation is missing
+### M1 — The benchmark cannot separate the effect of RECIPE's extra inputs from the effect of the model, and the gene-level-base ablation is missing
 
-Where: `run_single_cell_baselines.py`
-[L9](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/benchmarks/single_cell/run_single_cell_baselines.py#L9)
-and [L113–L114](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/benchmarks/single_cell/run_single_cell_baselines.py#L113-L114),
-and `gene_level_base`
-[L263–L275](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L263-L275).
+Where:
+
+- `run_single_cell_baselines.py`
+  [L9](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/benchmarks/single_cell/run_single_cell_baselines.py#L9)
+  and [L113–L114](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/benchmarks/single_cell/run_single_cell_baselines.py#L113-L114);
+- `gene_level_base`
+  [L263–L275](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L263-L275);
+- `benchmarks/single_cell/README.md`
+  [L25–L28](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/benchmarks/single_cell/README.md?plain=1#L25-L28).
 
 - **The baselines see one feature:** the gene's expression in the cell.
 - **RECIPE sees much more.** Phase 2 starts from a least-squares gene-level base fitted on three gene features:
@@ -168,15 +172,19 @@ and `gene_level_base`
 - **The PPI-neighbour label is strong on its own.** Interacting proteins tend to have similar abundance, so this one feature already
   predicts abundance well.
 
-A gap between RECIPE and the baselines therefore mixes the effect of the feature set with the effect of the model.
+Using these extra inputs is part of what RECIPE contributes. The benchmark is therefore a valid comparison with methods that use
+expression only, and the baselines do not need RECIPE's inputs for that. It cannot show, however, how much of the gap comes from the
+extra inputs and how much from the model (the GraphSAGE head and the deviation term). In addition, the benchmark README says that with
+`--input-normalization libsize` "RECIPE and the baselines see the same input". That is true of the expression input only.
 
 **Suggestion:** on the same splits, report:
 
-- (a) the gene-level base alone. It is constant across cells, so `r(base[test], y[test])` needs no training.
+- (a) the gene-level base alone, which is itself a linear fit on the three gene features. It is constant across cells, so
+  `r(base[test], y[test])` needs no training.
 - (b) the base plus the deviation term, without the GraphSAGE head.
 - (c) the full model without the PPI-neighbour feature.
 
-Also give the baselines the same three gene features.
+Base claims that the model itself adds accuracy on (a)–(c). In the README, list the inputs RECIPE uses beyond expression.
 
 ### M2 — Hard-coded defaults have no documented source, so results on split 42 may carry selection bias
 
@@ -233,8 +241,7 @@ use the split in `benchmark_utils.py`. Until that changes, scTranslator numbers 
 2. **λ sensitivity (H2):** `--deviation-lambda 0 / 0.5 / 1`.
 3. **Five splits × all seeds, with defaults frozen (M2).**
 4. **Gene-level or batch-replicate tests for condition effects (H3).**
-5. **Baselines with RECIPE's features (M1).**
-6. **Wording:** "predicted pseudo-bulk protein abundance with per-cell variation derived from Ribo-seq", not "single-cell protein
+5. **Wording:** "predicted pseudo-bulk protein abundance with per-cell variation derived from Ribo-seq", not "single-cell protein
    abundance".
 
 ## How this was checked
