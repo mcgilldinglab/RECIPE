@@ -106,7 +106,7 @@ def test_checkpoint_trained_on_all_proteins_is_flagged():
 @pytest.mark.parametrize("species,seed", [("human", 12), ("mouse", 7)])
 def test_bundled_known_checkpoints_record_their_training(species, seed):
     from recipe.assets import BULK_MODEL_DIR
-    from recipe.utils import state_fingerprint
+    from recipe.utils import remap_legacy_rbulk_state_dict, state_fingerprint
 
     path = BULK_MODEL_DIR / f"{species}_known_seed{seed}.pth"
     if not path.exists() or path.stat().st_size < 1024:
@@ -114,7 +114,8 @@ def test_bundled_known_checkpoints_record_their_training(species, seed):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     metadata = payload["recipe_metadata"]
     assert metadata["split"]["scheme"] == "all_nodes" and metadata["split"]["train_condition"] == "NC"
-    assert metadata["state_fingerprint"] == state_fingerprint(payload["state_dict"])
+    assert metadata["research_state_fingerprint"] == state_fingerprint(payload["state_dict"])
+    assert metadata["state_fingerprint"] == state_fingerprint(remap_legacy_rbulk_state_dict(payload["state_dict"])[0])
 
 
 def test_custom_inputs_require_train_or_checkpoint_and_outputs_share_scale(tmp_path):
