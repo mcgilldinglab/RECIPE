@@ -922,7 +922,7 @@ def run_single_cell_phase0(
                 lr=learning_rate,
                 patience=patience,
                 max_epochs=max_epochs,
-                selection_strategy="sequential" if notebook_style_data else "confidence",
+                selection_strategy="sequential" if notebook_style_data else "magnitude",  # former name "confidence"
             )
         checkpoint = output_dir / "phase0_bulk_self_learning_model.pth"
         torch.save(model.state_dict(), checkpoint)

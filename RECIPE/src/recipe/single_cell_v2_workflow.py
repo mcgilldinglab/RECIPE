@@ -18,8 +18,11 @@ from scipy.stats import ttest_ind
 
 from .config import SINGLE_CELL_TRANSFER_CONFIG, SingleCellTransferConfig
 from .single_cell_v2 import (
+    DEVIATION_SMOOTHING,
+    HEAD_MODES,
     PAUSE_FRACTION_FILES,
     apply_condition_module,
+    cell_deviation,
     condition_features,
     encode_cells,
     finetune_pseudobulk,
@@ -95,7 +98,14 @@ def run_single_cell_v2(
     condition_map: dict[str, str] | None = None,
     centring: str = "all",
     held_out_symbols: Sequence[str] = DEFAULT_HELD_OUT_SYMBOLS,
+    head_mode: str = "gene",
+    deviation_smoothing: str = "knn",
+    base_features: str = "all",
 ) -> dict[str, Any]:
+    if head_mode not in HEAD_MODES:
+        raise ValueError(f"unknown head_mode {head_mode!r}; use one of {HEAD_MODES}")
+    if deviation_smoothing not in DEVIATION_SMOOTHING:
+        raise ValueError(f"unknown deviation_smoothing {deviation_smoothing!r}; use one of {DEVIATION_SMOOTHING}")
     config = config or SINGLE_CELL_TRANSFER_CONFIG
     device = resolve_device(device_name)
     output_dir = Path(output_dir)
@@ -135,8 +145,11 @@ def run_single_cell_v2(
     # phase 2 inputs
     cell_by_gene = per_cell.T.to_numpy(dtype=np.float32)
     edge_index = within_condition_cell_graph(cell_by_gene, fractions, n_neighbors=n_neighbors, n_pcs=n_pcs, seed=graph_seed)
-    deviation = smoothed_deviation(cell_by_gene, edge_index, rich) if deviation_lambda else None
-    base, base_info = gene_level_base(per_cell.to_numpy(), raw.fillna(0).to_numpy(), rich, labels, split[0], ppi)
+    deviation = None
+    if deviation_lambda:
+        deviation = (smoothed_deviation(cell_by_gene, edge_index, rich) if deviation_smoothing == "knn"
+                     else cell_deviation(cell_by_gene, rich))
+    base, base_info = gene_level_base(per_cell.to_numpy(), raw.fillna(0).to_numpy(), rich, labels, split[0], ppi, features=base_features)
 
     # optional condition module (fitted once; independent of the phase-2 seed)
     shifts, cm_info, held = None, None, []
@@ -147,7 +160,7 @@ def run_single_cell_v2(
         cds = pd.read_csv(cds_features_csv, index_col=0)
         cds.index = strip_version(cds.index)
         feats = condition_features(cds.reindex(genes), per_cell.to_numpy(), fractions, fraction_pause, list(condition_map))
-        aa_shifts, cm_info = fit_condition_module(feats, targets_by_aa, split[0], ppi)
+        aa_shifts, cm_info = fit_condition_module(feats, targets_by_aa, split[0], ppi, val_ids=split[1])
         shifts = {cond: aa_shifts[aa] for cond, aa in condition_map.items()}
         # predicted change of translational output (log2, condition vs control) per gene, kept separate from the abundance prediction
         pd.DataFrame({f"log2_translational_change_{c}": s for c, s in shifts.items()}, index=genes).to_csv(
@@ -156,7 +169,7 @@ def run_single_cell_v2(
     runs = []
     for seed in seeds:
         _, pred, info = train_phase2_with_restart(z, base, deviation, labels, split, rich, edge_index, seed=seed, device=device,
-                                                   lam=deviation_lambda)
+                                                   lam=deviation_lambda, head_mode=head_mode)
         pd.DataFrame(pred, index=raw.columns, columns=genes).to_csv(output_dir / f"prediction_seed{seed}.csv", float_format="%.6g")
         if shifts is not None:
             cond_pred = apply_condition_module(pred, fractions, shifts, centring=centring,
@@ -169,7 +182,13 @@ def run_single_cell_v2(
     summary = {"split_csv": str(split_csv), "split_sizes": {k: int(len(v)) for k, v in zip(("train", "val", "test"), split)},
                "input_scale_m": scale, "finetune": ft_info, "gene_base": base_info, "cell_graph": {"n_neighbors": n_neighbors,
                "n_pcs": n_pcs, "within_condition": True, "directed_edges": int(edge_index.shape[1])},
-               "deviation_lambda": deviation_lambda, "runs": runs, "condition_module": cm_info, "centring": centring if shifts else None,
+               "deviation_lambda": deviation_lambda, "deviation_smoothing": deviation_smoothing, "head_mode": head_mode,
+               "phase2_supervision": (
+                   "loss, validation and test use only the control-cell mean per gene; per-cell variation is not supervised. "
+                   + ("head collapsed to its control-cell mean per gene, so cell-to-cell variation = lambda * Ribo-seq deviation"
+                      if head_mode == "gene" else "per-cell head output kept (not identified by the loss)")
+                   + f"; lambda = {deviation_lambda} is fixed (assumed log2 protein deviation = lambda x log2 Ribo-seq deviation), not fitted"),
+               "runs": runs, "condition_module": cm_info, "centring": centring if shifts else None,
                "held_out_from_condition_targets": held,
                "output_quantities": {
                    "prediction_seed<s>.csv": "all cells: log2(protein abundance / median + 1), trained on the control bulk proteome",
