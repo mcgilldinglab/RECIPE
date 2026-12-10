@@ -109,6 +109,12 @@ Expected files:
 - `${OUTPUT_ROOT}/module_a_mouse_known/metrics.json`
 - `${OUTPUT_ROOT}/module_a_mouse_known/model.pth` when `--train` is used or no bundled checkpoint is available.
 
+The bundled known-protein checkpoints are the Figure 2 models: trained on every protein under NC (rNC2 -> NC3) and applied to KD.
+Their `recipe_metadata` records this (`split.scheme = all_nodes`), so `metrics.json` reports `training.split_check.status =
+condition_transfer` for the KD run above: every val/test protein of `bulk_mouse_known_seed12.csv` was a training protein (under NC),
+and the val/test metrics measure transfer to KD on seen proteins, not prediction for held-out proteins. For held-out-protein
+metrics on this split, add `--train`.
+
 For the human known-protein run, use the same command with `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv` (the original network; see `docs/data.md`), `bulk_human_known_seed12.csv`, and output directory `${OUTPUT_ROOT}/module_a_human_known`.
 
 ### Module B: Bulk Unknown Protein Inference
@@ -152,16 +158,22 @@ Procedure (revised manuscript, Figure 5): the node embeddings of the bulk model 
 pair by the sum of the two embeddings (h_i + h_j), so the score does not depend on the order of the two proteins; scores are reported
 as s(i, j) = [C(h_i, h_j) + C(h_j, h_i)] / 2 for unordered pairs. With `--train-edge-classifier` the classifier is trained on the
 input interactions in both orders against negatives drawn uniformly from the non-interacting pairs (never a known interaction,
-redrawn every batch); 10% of the input interactions are held out for early stopping and for the held-out AUROC/AUPRC in
-`summary.json` (`--edge-val-fraction`). The refined network removes the input interactions with s < 0.2 (`--remove-threshold`)
+redrawn every batch, never a fixed validation negative); 10% of the input interactions are held out for early stopping
+(`--edge-val-fraction`; their AUROC/AUPRC is reported as `early_stopping_metrics` and is optimistic). Before this deployed
+classifier is trained, a held-out evaluation is run (`edge_classifier.heldout_evaluation` in `summary.json`; skip it with
+`--skip-edge-evaluation`): 10% early-stopping and 10% test pairs (`--edge-test-fraction`) are removed from the graph before the
+node embeddings are computed, a separate classifier is trained on the remaining pairs with negatives that exclude the fixed
+val/test negatives, and its test AUROC/AUPRC is reported next to a degree-product baseline (log(1 + d_i) + log(1 + d_j)) on the
+same pairs. The bulk model itself was trained on the full graph. Each classifier records the bulk model it was trained on
+(`bulk_state_fingerprint`); a classifier that records another bulk model is refused (`--train-edge-classifier` trains a matching one). The refined network removes the input interactions with s < 0.2 (`--remove-threshold`)
 and adds the pairs outside the input network with s > 0.97 (`--add-threshold`); see [`parameter_selection.md`](parameter_selection.md).
 A first-release classifier (concatenated embeddings) can still be passed with `--edge-checkpoint-path`; its scores are symmetrised
 in the same way and a warning is printed.
 
 Inputs passed explicitly:
 
-- `${MODEL_ROOT}/bulk/mouse_known_seed7.pth` or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth`
-- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` unless `--train-edge-classifier` is used. The bundled classifiers were trained with this procedure (additive encoding; see `models/README.md`); the first-release concatenation classifiers are kept as `ppi/human_edge_classifier_strictppi.pth` and `ppi/mouse_edge_classifier_firstrelease.pth`.
+- `${MODEL_ROOT}/bulk/mouse_known_seed7.pth`, or `${OUTPUT_ROOT}/module_a_mouse_known/model.pth` together with `--train-edge-classifier`
+- `${MODEL_ROOT}/ppi/mouse_edge_classifier.pth` (fits `mouse_known_seed7.pth` only) unless `--train-edge-classifier` is used. The bundled classifiers were trained with this procedure (additive encoding; see `models/README.md`); the first-release concatenation classifiers are kept as `ppi/human_edge_classifier_strictppi.pth` and `ppi/mouse_edge_classifier_firstrelease.pth`.
 - `${DATA_ROOT}/bulk/mouse_reference.csv`
 - `${DATA_ROOT}/bulk/mouse_sequence_known.npy`
 - `${DATA_ROOT}/networks/mouse_ppi_known.csv`
@@ -186,7 +198,7 @@ python scripts/run_module_c.py \
 
 For the human PPI run, use `--species human`, `human_reference.csv`, `human_sequence_known.npy`, `human_ppi_unknown.csv`, `${MODEL_ROOT}/bulk/human_known_seed12.pth`, and `${MODEL_ROOT}/ppi/human_edge_classifier.pth`. The first release used the strict network `human_ppi_known.csv` with `bulk/human_known_seed12_strictppi.pth` and `ppi/human_edge_classifier_strictppi.pth`.
 
-The command above is the quick checkpoint-based review run. It scores the input interactions (and reports the removed ones) and writes the node embeddings, but it does not scan all possible gene pairs. To generate the added interactions, remove `--skip-candidate-inference` (about 29 million mouse pairs; a few minutes on one CPU; with `--train-edge-classifier`, training plus the scan took about 4 minutes on one CPU for the 2.07 million human input interactions). To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
+The command above is the quick checkpoint-based review run. It scores the input interactions (and reports the removed ones) and writes the node embeddings, but it does not scan all possible gene pairs. To generate the added interactions, remove `--skip-candidate-inference` (about 29 million mouse pairs; a few minutes on one CPU; with `--train-edge-classifier`, training, the held-out evaluation and the scan took about 6 minutes on one CPU for the 2.07 million human input interactions). To reproduce from a precomputed candidate-edge table without rescanning all pairs, pass `--candidate-edge-csv /path/to/candidate_edges.csv`.
 
 Expected files:
 

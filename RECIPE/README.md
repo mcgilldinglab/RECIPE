@@ -215,7 +215,7 @@ Module A and B write:
   `is_labeled`.
 - `embeddings.npy`: learned node embeddings.
 - `metrics.json`: train/validation/test metrics, scaling metadata, and checkpoint path.
-- `model.pth`: created when training is run or no default checkpoint exists; otherwise the bundled checkpoint path is recorded in `metrics.json`. A trained `model.pth` stores the train/val/test split it was trained on; when a checkpoint is loaded, `metrics.json` (`training.split_check`) reports whether the evaluation split matches it, overlaps its training nodes, or cannot be verified (bundled checkpoints carry no split record).
+- `model.pth`: created when training is run or no default checkpoint exists; otherwise the bundled checkpoint path is recorded in `metrics.json`. A trained `model.pth` stores the train/val/test split it was trained on; when a checkpoint is loaded, `metrics.json` (`training.split_check`) reports whether the evaluation split matches it, overlaps its training nodes, or cannot be verified. The bundled known-protein checkpoints (`human_known_seed12.pth`, `mouse_known_seed7.pth`) were trained on every protein under NC (no held-out proteins), so with them the val/test metrics are reported as `condition_transfer` (KD: a new condition on seen proteins) or `in_sample` (NC), not as held-out-protein estimates; use `--train` for those.
 
 Module C scores every protein pair with the edge classifier (additive pair encoding h_i + h_j, symmetric score) and refines the
 input network: input interactions with score < 0.2 are removed and pairs outside the input network with score > 0.97 are added
@@ -225,7 +225,7 @@ input network: input interactions with score < 0.2 are removed and pairs outside
 - `removed_edges.csv`: removed input interactions.
 - `refined_ppi_edges.csv`: the refined network as an edge list (`status` = `input` or `added`).
 - `known_edge_scores.csv`: score of every input interaction, whether it was held out from classifier training (`classifier_split`) and whether it was removed.
-- `edge_classifier.pth`, `bulk_node_embeddings.npy`, `summary.json` (counts, thresholds, held-out AUROC/AUPRC of a newly trained classifier).
+- `edge_classifier.pth`, `bulk_node_embeddings.npy`, `summary.json` (counts, thresholds, `edge_classifier.heldout_evaluation`: test AUROC/AUPRC of the classifier with the test pairs removed from the graph, next to a degree-product baseline; `edge_classifier.bulk_match`: whether the classifier was trained on this bulk model).
 
 When Module C is run with `--skip-candidate-inference`, `candidate_edges.csv` is an empty placeholder; the removed interactions and `known_edge_scores.csv` are still written.
 
@@ -256,7 +256,9 @@ python scripts/run_module_a.py \
 ```
 
 For Module C on your own data, pass the trained model with `--bulk-checkpoint-path outputs/custom_bulk/model.pth` and add
-`--train-edge-classifier`.
+`--train-edge-classifier`. An edge classifier only fits the node embeddings of the bulk model it was trained on: Module C
+refuses a classifier that records a different bulk model, and `run_recipe.py` trains a new one when Module A is retrained in
+the same command.
 
 ## Reproduction Notes
 

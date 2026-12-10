@@ -92,6 +92,32 @@ def test_checkpoint_split_check_reports_overlap():
     assert check_checkpoint_split(None, trained)["status"] == "unverified"
 
 
+def test_checkpoint_trained_on_all_proteins_is_flagged():
+    # H3: bundled known-protein models were trained on every protein under NC
+    splits = BulkSplitBundle(torch.tensor([0, 1, 2]), torch.tensor([3]), torch.tensor([4, 5]), torch.tensor([], dtype=torch.long))
+    metadata = {"condition": "NC", "split": {"scheme": "all_nodes", "train_condition": "NC"}}
+    with pytest.warns(RuntimeWarning, match="new condition"):
+        report = check_checkpoint_split(metadata, splits, condition_name="KD")
+    assert report["status"] == "condition_transfer" and report["test_nodes_in_checkpoint_training"] == 2
+    with pytest.warns(RuntimeWarning, match="training-set fits"):
+        assert check_checkpoint_split(metadata, splits, condition_name="nc")["status"] == "in_sample"
+
+
+@pytest.mark.parametrize("species,seed", [("human", 12), ("mouse", 7)])
+def test_bundled_known_checkpoints_record_their_training(species, seed):
+    from recipe.assets import BULK_MODEL_DIR
+    from recipe.utils import remap_legacy_rbulk_state_dict, state_fingerprint
+
+    path = BULK_MODEL_DIR / f"{species}_known_seed{seed}.pth"
+    if not path.exists() or path.stat().st_size < 1024:
+        pytest.skip("bundled checkpoint not available (git-lfs)")
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    metadata = payload["recipe_metadata"]
+    assert metadata["split"]["scheme"] == "all_nodes" and metadata["split"]["train_condition"] == "NC"
+    assert metadata["research_state_fingerprint"] == state_fingerprint(payload["state_dict"])
+    assert metadata["state_fingerprint"] == state_fingerprint(remap_legacy_rbulk_state_dict(payload["state_dict"])[0])
+
+
 def test_custom_inputs_require_train_or_checkpoint_and_outputs_share_scale(tmp_path):
     inputs = _smoke_inputs(tmp_path)
     columns = _smoke_columns()
@@ -144,3 +170,18 @@ def test_pipeline_does_not_reuse_stale_module_a_checkpoint(tmp_path, monkeypatch
     )
     pipeline.run_recipe_pipeline(modules=["A", "C"], output_root=tmp_path / "out")
     assert seen["bulk_checkpoint_path"] == stale
+
+
+def test_pipeline_trains_edge_classifier_for_new_module_a_model(tmp_path, monkeypatch):
+    # H4: the bundled classifier does not fit a Module A model trained in this run
+    import recipe.pipeline as pipeline
+
+    seen = {}
+    monkeypatch.setattr(pipeline, "run_ppi_refinement", lambda **kwargs: seen.update(kwargs) or {})
+    pipeline.run_recipe_pipeline(modules=["C"], output_root=tmp_path / "out")
+    assert seen["train_edge_classifier"] is False
+    monkeypatch.setattr(
+        pipeline, "run_bulk_module", lambda **kwargs: {"training": {"trained_checkpoint": str(tmp_path / "m.pth")}}
+    )
+    pipeline.run_recipe_pipeline(modules=["A", "C"], output_root=tmp_path / "out")
+    assert seen["train_edge_classifier"] is True

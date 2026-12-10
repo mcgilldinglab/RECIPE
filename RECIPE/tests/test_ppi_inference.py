@@ -9,13 +9,16 @@ from recipe.ppi_inference import (
     LegacyProbabilityMLP,
     draw_negative_pairs,
     edge_probabilities,
+    heldout_edge_evaluation,
     infer_candidate_edges,
     load_edge_classifier_checkpoint,
     pair_codes,
+    remove_pairs_from_graph,
     removed_edge_mask,
     sample_negative_edges,
     save_edge_classifier,
     score_edge_index,
+    split_edges_for_evaluation,
     train_edge_classifier,
 )
 
@@ -110,7 +113,7 @@ def test_training_holds_out_pairs_and_learns_the_structure():
     assert summary["pair_encoding"] == "add"
     assert len(val_pairs) == round(0.1 * positives.size(1))
     assert summary["train_positive_pairs"] + summary["val_positive_pairs"] == positives.size(1)
-    assert summary["val_metrics"]["auroc"] > 0.9
+    assert summary["early_stopping_metrics"]["auroc"] > 0.9
     # determinism for a fixed seed
     model2, summary2 = train_edge_classifier(
         embeddings, positives, device=CPU, max_epochs=40, patience=10, batch_size=256, log_every=0, seed=0
@@ -136,3 +139,34 @@ def test_all_pair_scan_covers_each_unordered_pair_once_and_matches_pair_scores()
 def test_removal_uses_strict_lower_threshold():
     scores = torch.tensor([0.1, 0.2, 0.5, 0.99])
     assert removed_edge_mask(scores, 0.2).tolist() == [True, False, False, False]
+
+
+def test_evaluation_split_is_disjoint_and_removed_from_graph():
+    # M1: val/test pairs and their negatives are disjoint; the pairs are removed from the graph in both orientations
+    embeddings, positives = _clustered_problem()
+    n = embeddings.size(0)
+    split = split_edges_for_evaluation(positives, n, val_fraction=0.1, test_fraction=0.1, seed=3)
+    codes = {name: set(pair_codes(split[name].T, n).tolist()) for name in ("train_pairs", "val_pairs", "test_pairs", "val_negatives", "test_negatives")}
+    names = list(codes)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            assert not codes[a] & codes[b], (a, b)
+    assert not (codes["val_negatives"] | codes["test_negatives"]) & set(split["known_codes"].tolist())
+    loops = torch.arange(n).repeat(2, 1)
+    graph = torch.cat((positives, positives.flip(0), loops), dim=1)
+    removed = np.concatenate((split["val_pairs"], split["test_pairs"]))
+    reduced = remove_pairs_from_graph(graph, removed, n)
+    remaining = set(pair_codes(reduced, n).tolist())
+    assert not remaining & (codes["val_pairs"] | codes["test_pairs"])
+    assert reduced.size(1) == graph.size(1) - 2 * len(removed)  # self loops kept
+
+
+def test_heldout_evaluation_reports_test_metrics_and_degree_baseline():
+    embeddings, positives = _clustered_problem()
+    n = embeddings.size(0)
+    split = split_edges_for_evaluation(positives, n, seed=1)
+    graph = remove_pairs_from_graph(positives, np.concatenate((split["val_pairs"], split["test_pairs"])), n)
+    report = heldout_edge_evaluation(embeddings, split, graph, CPU, max_epochs=30, patience=10, batch_size=256, log_every=0, seed=0)
+    assert report["test_positive_pairs"] == len(split["test_pairs"]) > 0
+    assert report["test_metrics"]["auroc"] > 0.9
+    assert 0.0 <= report["degree_product_baseline_test_metrics"]["auroc"] <= 1.0

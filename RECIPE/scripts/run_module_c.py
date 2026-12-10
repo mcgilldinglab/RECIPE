@@ -43,7 +43,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--edge-val-fraction",
         type=float,
         default=0.1,
-        help="Fraction of input pairs held out from classifier training for early stopping and AUROC/AUPRC (0 = none).",
+        help=(
+            "Fraction of input pairs held out from classifier training for early stopping (0 = none); also the "
+            "early-stopping fraction of the held-out evaluation."
+        ),
+    )
+    parser.add_argument(
+        "--edge-test-fraction",
+        type=float,
+        default=0.1,
+        help=(
+            "Fraction of input pairs used as test pairs in the held-out evaluation (removed from the graph before the "
+            "node embeddings are computed, as are the early-stopping pairs)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-edge-evaluation",
+        action="store_true",
+        help="With --train-edge-classifier: skip the held-out evaluation (test AUROC/AUPRC and degree-product baseline).",
     )
     parser.add_argument("--negative-ratio", type=float, default=1.0, help="Negative pairs per positive pair.")
     parser.add_argument(
@@ -55,7 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--train-edge-classifier",
         action="store_true",
-        help="Retrain the PPI edge classifier instead of loading the bundled checkpoint when available.",
+        help=(
+            "Retrain the PPI edge classifier instead of loading the bundled checkpoint. Required with a bulk checkpoint "
+            "other than the one the classifier was trained on."
+        ),
     )
     parser.add_argument("--edge-checkpoint-path", default=None, help="Optional PPI edge-classifier checkpoint.")
     parser.add_argument(
@@ -98,6 +118,8 @@ def main() -> None:
         edge_batch_size=args.edge_batch_size,
         edge_learning_rate=args.edge_learning_rate,
         edge_val_fraction=args.edge_val_fraction,
+        edge_test_fraction=args.edge_test_fraction,
+        evaluate_edge_classifier=not args.skip_edge_evaluation,
         negative_ratio=args.negative_ratio,
         pair_encoding=args.pair_encoding,
         train_edge_classifier=args.train_edge_classifier,

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import pickle
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +22,7 @@ from .bulk_regression import (
 )
 from .config import BulkTaskConfig, get_bulk_task_config, with_bulk_input_paths
 from .models import RBULK
-from .utils import remap_legacy_rbulk_state_dict, resolve_device, save_json, set_seed
+from .utils import load_torch_checkpoint, remap_legacy_rbulk_state_dict, resolve_device, save_json, set_seed, state_fingerprint
 
 
 @dataclass(frozen=True)
@@ -190,17 +189,7 @@ def load_labeled_splits_from_csv(
 
 
 def _torch_load_checkpoint(checkpoint_path: Path, device: torch.device):
-    """Load tensors only (``weights_only=True``); fall back to unpickling a full model object only for old,
-    trusted checkpoints, with a warning."""
-    try:
-        return torch.load(checkpoint_path, map_location=device, weights_only=True)
-    except (pickle.UnpicklingError, RuntimeError, AttributeError):
-        warnings.warn(
-            f"{checkpoint_path} is not a plain state dict; unpickling it as a full model object. Only load trusted files.",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-        return torch.load(checkpoint_path, map_location=device, weights_only=False)
+    return load_torch_checkpoint(checkpoint_path, map_location=device)
 
 
 def load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torch.device) -> torch.nn.Module:
@@ -234,6 +223,7 @@ def load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torc
         "missing_keys": [],
         "unexpected_keys": [],
         "recipe_metadata": metadata,
+        "state_fingerprint": state_fingerprint(model.state_dict()),
     }
     setattr(model, "_recipe_load_report", load_report)
     return model
@@ -252,9 +242,51 @@ def split_record(splits: BulkSplitBundle) -> dict[str, Any]:
     return record
 
 
-def check_checkpoint_split(metadata: dict[str, Any] | None, splits: BulkSplitBundle) -> dict[str, Any]:
-    """Compare the split used for evaluation with the split recorded in a checkpoint (H3)."""
+def _all_nodes_split_check(
+    metadata: dict[str, Any], current: dict[str, Any], condition_name: str | None
+) -> dict[str, Any]:
+    """Checkpoint trained on every protein of one condition (no held-out proteins), e.g. the bundled known-protein models."""
+    recorded = metadata["split"]
+    train_condition = str(recorded.get("train_condition") or metadata.get("condition") or "").upper() or None
+    evaluation_condition = condition_name.upper() if condition_name else None
+    same_condition = train_condition is None or evaluation_condition is None or train_condition == evaluation_condition
+    status = "in_sample" if same_condition else "condition_transfer"
+    if same_condition:
+        note = (
+            f"the checkpoint was trained on every protein under {train_condition or 'this condition'}; the val/test "
+            "metrics of this split are training-set fits, not held-out estimates. Use --train for held-out-protein metrics."
+        )
+    else:
+        note = (
+            f"the checkpoint was trained on every protein under {train_condition} and is evaluated under "
+            f"{evaluation_condition}: the val/test proteins of this split were training proteins (under the other "
+            "condition), so the metrics measure transfer to a new condition on seen proteins, not prediction for "
+            "held-out proteins. Use --train for held-out-protein metrics."
+        )
+    warnings.warn(note, RuntimeWarning, stacklevel=3)
+    return {
+        "status": status,
+        "scheme": "all_nodes",
+        "train_condition": train_condition,
+        "evaluation_condition": evaluation_condition,
+        "evaluation_split_sha256": current["sha256"],
+        "val_nodes_in_checkpoint_training": int(len(current["val_idx"])),
+        "test_nodes_in_checkpoint_training": int(len(current["test_idx"])),
+        "note": note,
+    }
+
+
+def check_checkpoint_split(
+    metadata: dict[str, Any] | None, splits: BulkSplitBundle, condition_name: str | None = None
+) -> dict[str, Any]:
+    """Compare the split used for evaluation with the split recorded in a checkpoint (H3).
+
+    Status: ``match`` (same split), ``different`` (no val/test node was a training node), ``overlap`` (some were),
+    ``in_sample`` / ``condition_transfer`` (checkpoint trained on all proteins; same / other condition), ``unverified``
+    (no split record)."""
     current = split_record(splits)
+    if metadata and isinstance(metadata.get("split"), dict) and metadata["split"].get("scheme") == "all_nodes":
+        return _all_nodes_split_check(metadata, current, condition_name)
     if not metadata or "split" not in metadata:
         return {
             "status": "unverified",
@@ -495,7 +527,9 @@ def run_bulk_module(
         load_report = getattr(model, "_recipe_load_report", None) or {}
         training_summary["loaded_checkpoint"] = str(checkpoint)
         training_summary["checkpoint_load"] = {k: v for k, v in load_report.items() if k != "recipe_metadata"}
-        training_summary["split_check"] = check_checkpoint_split(load_report.get("recipe_metadata"), splits)
+        training_summary["split_check"] = check_checkpoint_split(
+            load_report.get("recipe_metadata"), splits, condition_name=condition_name
+        )
 
     predictions, embeddings = predict_bulk_outputs(model, data)
     train_metrics = evaluate_graph_regression(model, data, splits.train_idx.to(device))

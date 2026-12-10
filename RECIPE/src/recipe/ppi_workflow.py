@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -21,18 +22,21 @@ from .ppi_inference import (
     DEFAULT_ADD_THRESHOLD,
     DEFAULT_PAIR_ENCODING,
     DEFAULT_REMOVE_THRESHOLD,
+    heldout_edge_evaluation,
     infer_candidate_edges,
     load_edge_classifier_checkpoint,
     load_positive_ppi_edges,
     pair_codes,
+    remove_pairs_from_graph,
     removed_edge_mask,
     save_edge_classifier,
     save_new_edges_csv,
     save_score_matrix,
     score_edge_index,
+    split_edges_for_evaluation,
     train_edge_classifier as train_edge_classifier_model,
 )
-from .utils import resolve_device, save_json, set_seed
+from .utils import resolve_device, save_json, set_seed, state_fingerprint
 
 
 def _filter_new_edges(candidate_edges: torch.Tensor, candidate_scores: torch.Tensor, known_edges: torch.Tensor):
@@ -70,6 +74,26 @@ def _default_edge_checkpoint(species: str, model_root: str | Path | None = None)
     if model_root is None:
         return checkpoint
     return Path(model_root).expanduser().resolve() / "ppi" / checkpoint.name
+
+
+def check_edge_classifier_bulk_match(edge_info: dict[str, Any], bulk_fingerprint: str, edge_checkpoint: Path) -> dict[str, Any]:
+    """H4: the classifier must have been trained on node embeddings of the bulk model in use."""
+    recorded = (edge_info.get("metadata") or {}).get("bulk_state_fingerprint")
+    if recorded is None:
+        note = (
+            f"{edge_checkpoint} does not record which bulk model it was trained on, so the code cannot verify that it "
+            "fits the node embeddings of this bulk checkpoint. Use --train-edge-classifier unless it is known to match."
+        )
+        warnings.warn(note, RuntimeWarning, stacklevel=3)
+        return {"status": "unverified", "bulk_state_fingerprint": bulk_fingerprint, "note": note}
+    if recorded != bulk_fingerprint:
+        raise ValueError(
+            f"Edge classifier {edge_checkpoint} was trained on node embeddings of another bulk model (state fingerprint "
+            f"{recorded}; this bulk checkpoint: {bulk_fingerprint}). The hidden units of separately trained bulk models "
+            "do not correspond, so its scores would be meaningless. Run with --train-edge-classifier, or pass the "
+            "matching --bulk-checkpoint-path / --edge-checkpoint-path."
+        )
+    return {"status": "match", "bulk_state_fingerprint": bulk_fingerprint}
 
 
 def _read_candidate_edges_csv(path: str | Path) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -119,6 +143,8 @@ def run_ppi_refinement(
     remove_threshold: float = DEFAULT_REMOVE_THRESHOLD,
     pair_encoding: str = DEFAULT_PAIR_ENCODING,
     edge_val_fraction: float = 0.1,
+    edge_test_fraction: float = 0.1,
+    evaluate_edge_classifier: bool = True,
     export_score_matrix: bool = False,
     train_edge_classifier: bool = False,
     edge_checkpoint_path: str | Path | None = None,
@@ -140,6 +166,12 @@ def run_ppi_refinement(
 
     The refined network keeps the input interactions with symmetric score >= ``remove_threshold``, removes those
     below it, and adds the pairs outside the input network with score > ``add_threshold``.
+
+    A loaded edge classifier must record the bulk model it was trained on (``bulk_state_fingerprint``); a mismatch is an
+    error (H4). When the classifier is trained here and ``evaluate_edge_classifier`` is set, a held-out evaluation
+    (M1) is run first: ``edge_val_fraction`` / ``edge_test_fraction`` of the input pairs are removed from the graph before
+    the node embeddings are computed, a separate classifier stops early on the val pairs and is scored on the test pairs,
+    next to a degree-product baseline. The deployed classifier is then trained on full-graph embeddings.
     """
     if not 0.0 <= remove_threshold < add_threshold <= 1.0:
         raise ValueError("Thresholds must satisfy 0 <= remove_threshold < add_threshold <= 1.")
@@ -178,6 +210,7 @@ def run_ppi_refinement(
     bulk_checkpoint_load = {
         k: v for k, v in (getattr(model, "_recipe_load_report", None) or {}).items() if k != "recipe_metadata"
     }
+    bulk_fingerprint = bulk_checkpoint_load.get("state_fingerprint") or state_fingerprint(model.state_dict())
     data = data.to(device)
     _, node_embeddings = predict_bulk_outputs(model, data)
     num_nodes = int(node_embeddings.size(0))
@@ -196,6 +229,10 @@ def run_ppi_refinement(
             device=device,
         )
         edge_summary["source"] = "checkpoint"
+        edge_summary["bulk_match"] = check_edge_classifier_bulk_match(edge_summary, bulk_fingerprint, edge_checkpoint)
+        stored = (edge_summary.get("metadata") or {}).get("heldout_evaluation")
+        if stored is not None:
+            edge_summary["heldout_evaluation"] = {**stored, "source": "stored in the classifier checkpoint at training"}
     else:
         if (not train_edge_classifier) and not edge_checkpoint.exists():
             print(f"[Module C] Edge checkpoint not found, training a new classifier: {edge_checkpoint}")
@@ -216,6 +253,33 @@ def run_ppi_refinement(
         val_pairs = edge_summary.pop("_val_pairs")
         edge_summary["source"] = "trained"
         edge_summary["requested_checkpoint"] = str(edge_checkpoint)
+        edge_summary["bulk_match"] = {"status": "trained_here", "bulk_state_fingerprint": bulk_fingerprint}
+        if evaluate_edge_classifier and edge_val_fraction > 0 and edge_test_fraction > 0:
+            split = split_edges_for_evaluation(
+                positive_edges, num_nodes, edge_val_fraction, edge_test_fraction, negative_ratio, seed
+            )
+            eval_data = data.clone()
+            eval_data.edge_index = remove_pairs_from_graph(
+                data.edge_index, np.concatenate((split["val_pairs"], split["test_pairs"])), num_nodes
+            )
+            _, eval_embeddings = predict_bulk_outputs(model, eval_data)
+            edge_summary["heldout_evaluation"] = heldout_edge_evaluation(
+                node_embeddings=eval_embeddings,
+                split=split,
+                train_graph_edge_index=eval_data.edge_index,
+                device=device,
+                lr=edge_learning_rate,
+                batch_size=edge_batch_size,
+                max_epochs=edge_max_epochs,
+                patience=edge_patience,
+                negative_ratio=negative_ratio,
+                log_every=log_every,
+                pair_encoding=pair_encoding,
+                seed=seed,
+            )
+            del eval_data, eval_embeddings
+        else:
+            edge_summary["heldout_evaluation"] = None
 
     # every input pair, scored symmetrically; removal = score < remove_threshold
     positive_scores = score_edge_index(
@@ -279,13 +343,19 @@ def run_ppi_refinement(
                 "condition": condition_name.upper(),
                 "seed": int(seed),
                 "bulk_checkpoint": str(checkpoint),
+                "bulk_state_fingerprint": bulk_fingerprint,
                 "ppi_csv": str(config.ppi_csv),
                 "val_fraction": float(edge_val_fraction),
-                "val_metrics": edge_summary.get("val_metrics"),
+                "early_stopping_metrics": edge_summary.get("early_stopping_metrics"),
+                "heldout_evaluation": edge_summary.get("heldout_evaluation"),
             },
         )
     elif isinstance(edge_model, torch.nn.Module) and hasattr(edge_model, "pair_encoding") and hasattr(edge_model, "embedding_dim"):
-        save_edge_classifier(edge_model, edge_model_path, metadata={"copied_from": str(edge_checkpoint)})
+        save_edge_classifier(
+            edge_model,
+            edge_model_path,
+            metadata={**(edge_summary.get("metadata") or {}), "copied_from": str(edge_checkpoint)},
+        )
     else:  # first-release full-model object: keep its weights as a state dict
         torch.save(edge_model.state_dict(), edge_model_path)
 

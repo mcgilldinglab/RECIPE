@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import pickle
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -50,12 +52,26 @@ def _extract_state_dict(payload: object) -> dict[str, torch.Tensor] | None:
     return None
 
 
+def _torch_load(path: Path) -> object:
+    """``weights_only=True`` first; scTranslator releases store full model objects, which need unpickling (trusted
+    files only)."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except (pickle.UnpicklingError, RuntimeError, AttributeError):
+        warnings.warn(
+            f"{path} is not a plain state dict; unpickling it as a full model object. Only load trusted files.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return torch.load(path, map_location="cpu", weights_only=False)
+
+
 def load_sctranslator_model(
     checkpoint: Path,
     base_checkpoint: Path | None,
     device: torch.device,
 ) -> torch.nn.Module:
-    payload = torch.load(checkpoint, map_location="cpu")
+    payload = _torch_load(checkpoint)
     if isinstance(payload, torch.nn.Module):
         return payload.to(device)
 
@@ -65,7 +81,7 @@ def load_sctranslator_model(
     if base_checkpoint is None:
         raise ValueError("--base-checkpoint is required when --checkpoint contains only model weights.")
 
-    base_payload = torch.load(base_checkpoint, map_location="cpu")
+    base_payload = _torch_load(base_checkpoint)
     if isinstance(base_payload, torch.nn.Module):
         model = base_payload
     elif isinstance(base_payload, dict) and isinstance(base_payload.get("model"), torch.nn.Module):
