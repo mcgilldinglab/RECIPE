@@ -224,6 +224,15 @@ python scripts/run_module_d.py \
   --output-dir "${OUTPUT_ROOT}/module_d_single_cell"
 ```
 
+What is supervised: only the control-cell (Rich) mean of each gene enters the phase-2 loss, validation and test, so the reported
+metrics are pseudo-bulk metrics. By default (`--head-mode gene`) the cell-graph head is collapsed to its control-cell mean per gene,
+which leaves the loss and every gene-level metric unchanged; the cell-to-cell variation of the output is then exactly
+lambda x the Ribo-seq deviation (`--deviation-lambda`, default 1, a fixed assumption rather than a fitted weight). `--head-mode cell`
+keeps the per-cell head output of the first v2 release. Predictions are truncated at 0 (protein abundance cannot be negative).
+Phase 0 self-learning keeps the round with the best validation R^2 and stops each fit on the validation loss (PR #7 L1).
+Ablations: `--base-features no_ppi` drops the PPI training-neighbour label from the gene-level base; `--deviation-smoothing none` uses
+each cell's own input instead of the kNN-smoothed deviation.
+
 Optional condition module for perturbations with a bulk translatome (amino-acid withdrawal, An et al. 2020 AHA translatome): prepare
 the table once, then pass it. The module is a ridge regression fitted on the training genes only; the proteins of the downstream
 tests (YBX1, PDCD5, CYC1, POMP and the 50 strongest decreases per amino acid) are held out of its targets. Outputs for the Arg3h /
@@ -243,8 +252,10 @@ Expected key outputs (`${OUTPUT_ROOT}/module_d_single_cell/`): `phase0/phase0_bu
 `single_cell_v2/phase1_finetuned.pth`, `single_cell_v2/prediction_seed<s>.csv` (cells x genes, log2(protein / median + 1)),
 `single_cell_v2/prediction_condition_seed<s>.csv` (with the condition module) and `single_cell_v2/single_cell_v2_summary.json`
 (split sizes, fine-tuning, gene-level base, cell graph, per-seed validation / test R^2, between-cell variance share, held-out proteins).
-On split 42 this reproduces the revision analyses (held-out-gene r of the Rich pseudo-bulk 0.74; cell x gene r with the analysis
-matrices 0.97-1.00). The first-release model is still available with `--scriboseq-model legacy` and is used by the preset below.
+Split 42 is a development split. Before the PR #7 L1 phase-0 fix and the `--head-mode gene` default, it reproduced the earlier
+single-split analysis (held-out-gene r of the Rich pseudo-bulk 0.74; cell x gene r with the analysis matrices 0.97-1.00). The
+revised Figures 6 a and 7 f use ten other splits (3, 4, 6, 10, 13, 14, 17, 18, 19, 20) x ten phase-2 seeds with the current code
+(mean held-out-gene r 0.772; see `revision/FIGURE_INDEX.md`). The first-release model is still available with `--scriboseq-model legacy` and is used by the preset below.
 
 #### scRibo-seq: first-release model (`--scriboseq-model legacy`)
 
