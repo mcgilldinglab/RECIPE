@@ -25,6 +25,7 @@ paths with symlinks. Another is to replace the prefixes in a scratch copy of `co
 
 | Absolute root used in the scripts | What it contains | Kind |
 |---|---|---|
+| `/lustre10/scratch/luyingsu/recipe` | Root on the Rorqual cluster used by the Figure 6 / Figure 7 single-cell scripts added on 10 Dec 2026 (`code/tissue/`, `code/scrna_split/`, `code/fig7_bench/`, `code/rebuttal/fig6_*.py`, the `*_r4L1*` and `*confirm*` job wrappers). Same layout as `/scratch/luyingsu/recipe`; `github_RECIPE_r4/RECIPE` there is this repository's `RECIPE/` package at the commit that added these scripts | code and results (Rorqual) |
 | `/scratch/luyingsu/recipe/revision/server_b/code` | The research scripts, which are `code/` here. Scripts call each other and import modules from here | code |
 | `/scratch/luyingsu/recipe/revision/server_b/results` | Intermediate results written by the scripts: trained checkpoints, per-replicate predictions, limma / RRHO tables, metrics | intermediate results |
 | `/scratch/luyingsu/recipe/revision/server_b/deliverables_round2` | Figure outputs (PDF/PNG/CSV). Includes `figures/oldfigure/` (published figure PDFs used for the side-by-side `*_old_vs_new.pdf`) and `rebuttal_v8/`, `rebuttal_v9/` (letter figures and their runs) | outputs |
