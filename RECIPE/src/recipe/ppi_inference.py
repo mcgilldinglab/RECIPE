@@ -410,57 +410,47 @@ def _ranking_metrics(labels: np.ndarray, scores: np.ndarray) -> dict[str, float]
     }
 
 
-def train_edge_classifier(
-    node_embeddings: torch.Tensor,
-    positive_edge_index: torch.Tensor,
+def _labelled_scores(
+    model: nn.Module, embeddings: torch.Tensor, positives: np.ndarray, negatives: np.ndarray, device: torch.device
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Binary cross-entropy, labels and symmetric scores on fixed positive and negative pairs."""
+    pairs = np.concatenate((positives, negatives), axis=0)
+    labels = np.concatenate((np.ones(len(positives)), np.zeros(len(negatives)))).astype(np.float32)
+    index = torch.as_tensor(pairs.T.copy(), dtype=torch.long)
+    model.eval()
+    with torch.no_grad():
+        scores = score_edge_index(model, embeddings, index, device=device).numpy()
+    clipped = np.clip(scores, 1e-7, 1 - 1e-7)
+    loss = float(-np.mean(labels * np.log(clipped) + (1 - labels) * np.log(1 - clipped)))
+    return loss, labels, scores
+
+
+def _fit_edge_mlp(
+    embeddings: torch.Tensor,
+    train_pairs: np.ndarray,
+    val_pairs: np.ndarray,
+    val_negatives: np.ndarray,
+    forbidden_codes: np.ndarray,
     device: torch.device,
-    lr: float = 1e-3,
-    batch_size: int = 8192,
-    max_epochs: int = 30,
-    patience: int = 5,
-    negative_ratio: float = 1.0,
-    log_every: int = 1,
-    pair_encoding: str = DEFAULT_PAIR_ENCODING,
-    val_fraction: float = 0.1,
-    seed: int = 12,
+    rng: np.random.Generator,
+    lr: float,
+    batch_size: int,
+    max_epochs: int,
+    patience: int,
+    negative_ratio: float,
+    log_every: int,
+    pair_encoding: str,
+    seed: int,
+    log_prefix: str = "Edge classifier",
 ) -> tuple[EdgeMLP, dict[str, Any]]:
-    """Train the pair classifier on the input network.
-
-    ``val_fraction`` of the input pairs is held out from training; together with ``negative_ratio`` times as many
-    fixed negatives it is used for early stopping (validation loss) and for the held-out AUROC / AUPRC in the summary.
-    With ``val_fraction=0`` the model trains for ``max_epochs`` epochs on every pair. Training negatives are redrawn for
-    every batch and are never a known pair (including the held-out ones).
-    """
-    rng = np.random.default_rng(seed)
-    num_nodes = int(node_embeddings.size(0))
-    positives = unique_undirected_edge_index(positive_edge_index, remove_self_loops=True).t().numpy()
-    if len(positives) == 0:
-        raise ValueError("The input network has no edges; the edge classifier cannot be trained.")
-    known_codes = np.sort(pair_codes(positives.T, num_nodes))
-    train_pairs, val_pairs = _split_positive_pairs(positives, val_fraction, rng)
-
-    # both orders of every training pair
+    """Train on ``train_pairs`` (both orders) against negatives redrawn every batch from the pairs not in
+    ``forbidden_codes`` (sorted); early stopping on the validation loss of ``val_pairs`` / ``val_negatives``."""
+    num_nodes = int(embeddings.size(0))
     train_both = np.concatenate((train_pairs, train_pairs[:, ::-1]), axis=0)
-    val_negatives = draw_negative_pairs(
-        int(round(len(val_pairs) * negative_ratio)), num_nodes, known_codes, rng, unique=True
-    ) if len(val_pairs) else np.empty((0, 2), dtype=np.int64)
-
-    embeddings = node_embeddings.detach().float().to(device)
     torch.manual_seed(seed)
     model = EdgeMLP(embedding_dim=int(embeddings.size(1)), pair_encoding=pair_encoding).to(device)
     criterion = nn.BCEWithLogitsLoss()
     optimizer = optim.Adam(model.parameters(), lr=lr)
-
-    def _val_loss_and_scores() -> tuple[float, np.ndarray, np.ndarray]:
-        pairs = np.concatenate((val_pairs, val_negatives), axis=0)
-        labels = np.concatenate((np.ones(len(val_pairs)), np.zeros(len(val_negatives)))).astype(np.float32)
-        index = torch.as_tensor(pairs.T.copy(), dtype=torch.long)
-        model.eval()
-        with torch.no_grad():
-            scores = score_edge_index(model, embeddings, index, device=device).numpy()
-        clipped = np.clip(scores, 1e-7, 1 - 1e-7)
-        loss = float(-np.mean(labels * np.log(clipped) + (1 - labels) * np.log(1 - clipped)))
-        return loss, labels, scores
 
     best_state = deepcopy(model.state_dict())
     best_epoch = 0
@@ -476,11 +466,9 @@ def train_edge_classifier(
         order = rng.permutation(len(train_both))
         for start in range(0, len(order), batch_size):
             pos = train_both[order[start : start + batch_size]]
-            neg = draw_negative_pairs(int(round(len(pos) * negative_ratio)), num_nodes, known_codes, rng)
+            neg = draw_negative_pairs(int(round(len(pos) * negative_ratio)), num_nodes, forbidden_codes, rng)
             pairs = torch.as_tensor(np.concatenate((pos, neg), axis=0), dtype=torch.long, device=device)
-            labels = torch.cat(
-                (torch.ones(len(pos), device=device), torch.zeros(len(neg), device=device))
-            )
+            labels = torch.cat((torch.ones(len(pos), device=device), torch.zeros(len(neg), device=device)))
             optimizer.zero_grad()
             logits = model(embeddings[pairs[:, 0]], embeddings[pairs[:, 1]])
             loss = criterion(logits, labels)
@@ -491,15 +479,14 @@ def train_edge_classifier(
 
         record = {"epoch": float(epoch), "train_loss": epoch_loss / max(sample_count, 1)}
         if use_validation:
-            val_loss, _, _ = _val_loss_and_scores()
-            record["val_loss"] = val_loss
-            improved = val_loss < best_val_loss
+            record["val_loss"] = _labelled_scores(model, embeddings, val_pairs, val_negatives, device)[0]
+            improved = record["val_loss"] < best_val_loss
         else:
             improved = True
         history.append(record)
         if log_every > 0 and (epoch == 1 or epoch % log_every == 0):
             extra = f", val loss {record['val_loss']:.4f}" if use_validation else ""
-            print(f"Edge classifier epoch {epoch:03d}: train loss {record['train_loss']:.4f}{extra}", flush=True)
+            print(f"{log_prefix} epoch {epoch:03d}: train loss {record['train_loss']:.4f}{extra}", flush=True)
 
         if improved:
             best_val_loss = record.get("val_loss", float("nan"))
@@ -513,6 +500,53 @@ def train_edge_classifier(
 
     model.load_state_dict(best_state)
     model.eval()
+    return model, {"best_epoch": int(best_epoch), "best_val_loss": best_val_loss, "history": history}
+
+
+def _forbidden_codes(*code_arrays: np.ndarray) -> np.ndarray:
+    return np.unique(np.concatenate([np.asarray(codes, dtype=np.int64) for codes in code_arrays]))
+
+
+def train_edge_classifier(
+    node_embeddings: torch.Tensor,
+    positive_edge_index: torch.Tensor,
+    device: torch.device,
+    lr: float = 1e-3,
+    batch_size: int = 8192,
+    max_epochs: int = 30,
+    patience: int = 5,
+    negative_ratio: float = 1.0,
+    log_every: int = 1,
+    pair_encoding: str = DEFAULT_PAIR_ENCODING,
+    val_fraction: float = 0.1,
+    seed: int = 12,
+) -> tuple[EdgeMLP, dict[str, Any]]:
+    """Train the deployed pair classifier on the input network.
+
+    ``val_fraction`` of the input pairs is held out from classifier training; together with ``negative_ratio`` times
+    as many fixed negatives it picks the epoch (validation loss). The AUROC / AUPRC on these pairs is reported as
+    ``early_stopping_metrics``: it is optimistic, because the pairs also chose the epoch and stay in the graph from
+    which the node embeddings are computed. Use :func:`heldout_edge_evaluation` for a held-out estimate. With
+    ``val_fraction=0`` the model trains for ``max_epochs`` epochs on every pair. Training negatives are redrawn for
+    every batch and are never a known pair or one of the fixed validation negatives.
+    """
+    rng = np.random.default_rng(seed)
+    num_nodes = int(node_embeddings.size(0))
+    positives = unique_undirected_edge_index(positive_edge_index, remove_self_loops=True).t().numpy()
+    if len(positives) == 0:
+        raise ValueError("The input network has no edges; the edge classifier cannot be trained.")
+    known_codes = np.sort(pair_codes(positives.T, num_nodes))
+    train_pairs, val_pairs = _split_positive_pairs(positives, val_fraction, rng)
+    val_negatives = draw_negative_pairs(
+        int(round(len(val_pairs) * negative_ratio)), num_nodes, known_codes, rng, unique=True
+    ) if len(val_pairs) else np.empty((0, 2), dtype=np.int64)
+    forbidden = _forbidden_codes(known_codes, pair_codes(val_negatives.T, num_nodes))
+
+    embeddings = node_embeddings.detach().float().to(device)
+    model, fit = _fit_edge_mlp(
+        embeddings, train_pairs, val_pairs, val_negatives, forbidden, device, rng, lr, batch_size, max_epochs,
+        patience, negative_ratio, log_every, pair_encoding, seed,
+    )
     summary: dict[str, Any] = {
         "pair_encoding": pair_encoding,
         "seed": int(seed),
@@ -521,22 +555,129 @@ def train_edge_classifier(
         "max_epochs": int(max_epochs),
         "patience": int(patience),
         "negative_ratio": float(negative_ratio),
-        "negatives": "uniform over non-interacting pairs, redrawn every batch; never a known pair",
+        "negatives": "uniform over non-interacting pairs, redrawn every batch; never a known pair or a fixed validation negative",
         "val_fraction": float(val_fraction),
         "positive_pairs": int(len(positives)),
         "train_positive_pairs": int(len(train_pairs)),
         "val_positive_pairs": int(len(val_pairs)),
         "val_negative_pairs": int(len(val_negatives)),
-        "best_epoch": int(best_epoch),
-        "best_val_loss": best_val_loss,
-        "history": history,
+        **fit,
     }
-    if use_validation:
-        _, labels, scores = _val_loss_and_scores()
-        summary["val_metrics"] = _ranking_metrics(labels, scores)
+    if len(val_pairs):
+        _, labels, scores = _labelled_scores(model, embeddings, val_pairs, val_negatives, device)
+        summary["early_stopping_metrics"] = _ranking_metrics(labels, scores)
+        summary["early_stopping_metrics_note"] = (
+            "optimistic: these pairs chose the epoch and are in the graph used for the node embeddings; see "
+            "heldout_evaluation for a held-out estimate"
+        )
     # unordered pairs held out from training, for the known-edge score table
     summary["_val_pairs"] = val_pairs
     return model, summary
+
+
+def split_edges_for_evaluation(
+    positive_edge_index: torch.Tensor,
+    num_nodes: int,
+    val_fraction: float = 0.1,
+    test_fraction: float = 0.1,
+    negative_ratio: float = 1.0,
+    seed: int = 12,
+) -> dict[str, np.ndarray]:
+    """Split the input pairs into train / early-stopping (val) / test pairs, with disjoint fixed negatives for val and
+    test. The val and test pairs are to be removed from the graph before the node embeddings are computed."""
+    if not (0.0 < val_fraction and 0.0 < test_fraction and val_fraction + test_fraction < 1.0):
+        raise ValueError("val_fraction and test_fraction must be positive and sum to less than 1.")
+    rng = np.random.default_rng(seed + 1_000_003)
+    positives = unique_undirected_edge_index(positive_edge_index, remove_self_loops=True).t().numpy()
+    if len(positives) < 3:
+        raise ValueError("The input network has too few edges for a held-out evaluation.")
+    known_codes = np.sort(pair_codes(positives.T, num_nodes))
+    order = rng.permutation(len(positives))
+    n_test = max(1, int(round(test_fraction * len(positives))))
+    n_val = max(1, int(round(val_fraction * len(positives))))
+    test_pairs = positives[order[:n_test]]
+    val_pairs = positives[order[n_test : n_test + n_val]]
+    train_pairs = positives[order[n_test + n_val :]]
+    negatives = draw_negative_pairs(
+        int(round(n_test * negative_ratio)) + int(round(n_val * negative_ratio)), num_nodes, known_codes, rng, unique=True
+    )
+    n_test_neg = int(round(n_test * negative_ratio))
+    return {
+        "known_codes": known_codes,
+        "train_pairs": train_pairs,
+        "val_pairs": val_pairs,
+        "test_pairs": test_pairs,
+        "val_negatives": negatives[n_test_neg:],
+        "test_negatives": negatives[:n_test_neg],
+    }
+
+
+def remove_pairs_from_graph(edge_index: torch.Tensor, pairs: np.ndarray, num_nodes: int) -> torch.Tensor:
+    """Drop both orientations of the given unordered pairs from a graph's ``edge_index`` (self loops are kept)."""
+    if len(pairs) == 0 or edge_index.numel() == 0:
+        return edge_index
+    removed = np.sort(pair_codes(np.asarray(pairs).T, num_nodes))
+    keep = ~_in_sorted(pair_codes(edge_index, num_nodes), removed)
+    return edge_index[:, torch.as_tensor(np.flatnonzero(keep), dtype=torch.long, device=edge_index.device)]
+
+
+def _degree_product_scores(graph_edge_index: torch.Tensor, pairs: np.ndarray, num_nodes: int) -> np.ndarray:
+    undirected = unique_undirected_edge_index(graph_edge_index.cpu(), remove_self_loops=True).numpy()
+    degree = np.bincount(undirected.ravel(), minlength=num_nodes).astype(np.float64)
+    return np.log1p(degree[pairs[:, 0]]) + np.log1p(degree[pairs[:, 1]])
+
+
+def heldout_edge_evaluation(
+    node_embeddings: torch.Tensor,
+    split: dict[str, np.ndarray],
+    train_graph_edge_index: torch.Tensor,
+    device: torch.device,
+    lr: float = 1e-3,
+    batch_size: int = 8192,
+    max_epochs: int = 30,
+    patience: int = 5,
+    negative_ratio: float = 1.0,
+    log_every: int = 1,
+    pair_encoding: str = DEFAULT_PAIR_ENCODING,
+    seed: int = 12,
+) -> dict[str, Any]:
+    """Held-out AUROC / AUPRC of the pair classifier (M1).
+
+    ``node_embeddings`` must be computed on ``train_graph_edge_index``, the input graph without the val and test pairs
+    of ``split`` (see :func:`split_edges_for_evaluation` and :func:`remove_pairs_from_graph`). A classifier is trained on
+    the train pairs, stops early on the val pairs and is scored once on the test pairs. Training negatives never
+    include a known pair or a fixed val / test negative. A degree-product baseline (log(1 + d_i) + log(1 + d_j), degrees
+    in the training graph) is scored on the same test pairs.
+    """
+    num_nodes = int(node_embeddings.size(0))
+    rng = np.random.default_rng(seed + 2_000_003)
+    forbidden = _forbidden_codes(
+        split["known_codes"], pair_codes(split["val_negatives"].T, num_nodes), pair_codes(split["test_negatives"].T, num_nodes)
+    )
+    embeddings = node_embeddings.detach().float().to(device)
+    model, fit = _fit_edge_mlp(
+        embeddings, split["train_pairs"], split["val_pairs"], split["val_negatives"], forbidden, device, rng, lr,
+        batch_size, max_epochs, patience, negative_ratio, log_every, pair_encoding, seed, log_prefix="Held-out evaluation",
+    )
+    _, labels, scores = _labelled_scores(model, embeddings, split["test_pairs"], split["test_negatives"], device)
+    test_pairs_all = np.concatenate((split["test_pairs"], split["test_negatives"]), axis=0)
+    baseline = _degree_product_scores(train_graph_edge_index, test_pairs_all, num_nodes)
+    _, val_labels, val_scores = _labelled_scores(model, embeddings, split["val_pairs"], split["val_negatives"], device)
+    return {
+        "protocol": (
+            "val and test pairs removed from the graph before the node embeddings are computed; classifier trained on "
+            "the train pairs, early stopping on the val pairs, metrics on the test pairs; training negatives exclude "
+            "the fixed val/test negatives. The bulk model itself was trained on the full graph."
+        ),
+        "train_positive_pairs": int(len(split["train_pairs"])),
+        "val_positive_pairs": int(len(split["val_pairs"])),
+        "test_positive_pairs": int(len(split["test_pairs"])),
+        "test_negative_pairs": int(len(split["test_negatives"])),
+        "best_epoch": fit["best_epoch"],
+        "val_metrics": _ranking_metrics(val_labels, val_scores),
+        "test_metrics": _ranking_metrics(labels, scores),
+        "degree_product_baseline_test_metrics": _ranking_metrics(labels, baseline),
+    }
 
 
 # ----------------------------------------------------------------------------------------------------------------------

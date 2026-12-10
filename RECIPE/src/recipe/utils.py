@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import pickle
 import random
+import warnings
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
@@ -102,3 +105,30 @@ def save_json(path: Union[str, Path], payload: dict[str, Any]) -> None:
     output_path = ensure_parent_dir(path)
     with output_path.open("w", encoding="utf-8") as handle:
         json.dump(json_sanitize(payload), handle, indent=2, ensure_ascii=False, allow_nan=False)
+
+
+def load_torch_checkpoint(path: Union[str, Path], map_location: Any = "cpu") -> Any:
+    """Load tensors only (``weights_only=True``); fall back to unpickling a full object only for trusted
+    checkpoints that store a whole model, with a warning."""
+    try:
+        return torch.load(path, map_location=map_location, weights_only=True)
+    except (pickle.UnpicklingError, RuntimeError, AttributeError):
+        warnings.warn(
+            f"{path} is not a plain state dict; unpickling it as a full model object. Only load trusted files.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return torch.load(path, map_location=map_location, weights_only=False)
+
+
+def state_fingerprint(state_dict: Mapping[str, Any]) -> str:
+    """Short sha256 over the parameter names and values of a state dict (independent of file format)."""
+    digest = hashlib.sha256()
+    for key in sorted(state_dict):
+        value = state_dict[key]
+        digest.update(str(key).encode())
+        if isinstance(value, torch.Tensor):
+            digest.update(value.detach().cpu().contiguous().numpy().tobytes())
+        else:
+            digest.update(repr(value).encode())
+    return digest.hexdigest()[:16]

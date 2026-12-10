@@ -36,11 +36,11 @@ from .single_cell import (
     load_metadata,
     load_pause_matrix,
 )
-from .utils import remap_legacy_rbulk_state_dict, resolve_device, safe_r2, save_json, set_seed
+from .utils import load_torch_checkpoint, remap_legacy_rbulk_state_dict, resolve_device, safe_r2, save_json, set_seed
 
 
 def _load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torch.device) -> torch.nn.Module:
-    payload = torch.load(checkpoint_path, map_location=device)
+    payload = load_torch_checkpoint(checkpoint_path, map_location=device)
     if isinstance(payload, dict) and "state_dict" in payload:
         payload = payload["state_dict"]
     if hasattr(payload, "state_dict"):

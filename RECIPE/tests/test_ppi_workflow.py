@@ -4,7 +4,12 @@ import pandas as pd
 import pytest
 import torch
 
-from recipe.ppi_workflow import _filter_new_edges, _read_candidate_edges_csv, _validate_candidate_edges
+from recipe.ppi_workflow import (
+    _filter_new_edges,
+    _read_candidate_edges_csv,
+    _validate_candidate_edges,
+    check_edge_classifier_bulk_match,
+)
 
 
 def test_candidate_edges_without_scores_are_marked_for_model_scoring(tmp_path):
@@ -29,3 +34,13 @@ def test_candidate_edge_validation_and_undirected_filtering():
     assert torch.equal(new_scores, torch.tensor([0.8, 0.7]))
     with pytest.raises(ValueError, match="valid node range"):
         _validate_candidate_edges(torch.tensor([[0], [4]]), node_count=4)
+
+
+def test_edge_classifier_must_match_the_bulk_model(tmp_path):
+    # H4: a classifier trained on another bulk model's embeddings is refused; one without a record is flagged
+    path = tmp_path / "edge.pth"
+    assert check_edge_classifier_bulk_match({"metadata": {"bulk_state_fingerprint": "abc"}}, "abc", path)["status"] == "match"
+    with pytest.raises(ValueError, match="another bulk model"):
+        check_edge_classifier_bulk_match({"metadata": {"bulk_state_fingerprint": "abc"}}, "def", path)
+    with pytest.warns(RuntimeWarning, match="cannot verify"):
+        assert check_edge_classifier_bulk_match({"metadata": {}}, "def", path)["status"] == "unverified"

@@ -129,7 +129,8 @@ def run_recipe_pipeline(
             edge_patience=edge_patience,
             add_threshold=ppi_add_threshold,
             remove_threshold=ppi_remove_threshold,
-            train_edge_classifier=train_edge_classifier,
+            # H4: the bundled classifier only fits the bundled bulk model; a newly trained Module A model needs its own
+            train_edge_classifier=train_edge_classifier or bulk_checkpoint_path is not None,
             edge_checkpoint_path=edge_checkpoint_path,
             candidate_edge_csv=candidate_edge_csv,
             skip_candidate_inference=skip_candidate_inference,
