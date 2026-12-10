@@ -88,7 +88,19 @@ def _pause_records_for_row(
     codon_step: int,
     count_width: int,
     average_denominator: str,
+    one_based_start: bool = False,
+    read_filter: str = "nofilter",
 ) -> tuple[list[dict[str, Any]], str | None]:
+    """Per-position pause scores of one CDS.
+
+    Defaults reproduce the original preprocessing (and the bundled pausing files): the annotation Start is passed to pysam's
+    0-based ``count()`` as is and pysam's default read filter ("nofilter") is used. Review PR #7 L8 (checked 8 Dec 2026 on a
+    Ribo-seq BAM, 1,000 genes): with the 1-based GTF/featureCounts Start this shifts every window by 1 nt; per-gene high-pause counts
+    agree with the corrected computation at Pearson r 0.998, and on duplicate-removed BAMs without secondary alignments the read
+    filter changes nothing. ``one_based_start=True`` converts 1-based closed [Start, End] to 0-based half-open windows (positions
+    are still reported in annotation coordinates); ``read_filter="all"`` skips unmapped, secondary, QC-failed and duplicate reads."""
+    if read_filter not in ("nofilter", "all"):
+        raise ValueError(f"read_filter must be 'nofilter' or 'all', got {read_filter!r}")
     starts = parse_interval_column(row[start_col])
     ends = parse_interval_column(row[end_col])
     if not starts or not ends:
@@ -106,9 +118,12 @@ def _pause_records_for_row(
     position_counts: list[tuple[int, int]] = []
     total_reads = 0
 
+    offset = 1 if one_based_start else 0
     for start, end in segments:
         for position in range(start, end, codon_step):
-            reads_at_position = int(bam_file.count(reference=reference_name, start=position, end=position + count_width))
+            window = position - offset  # 0-based start of the window
+            reads_at_position = int(bam_file.count(reference=reference_name, start=window, end=window + count_width,
+                                                   read_callback=read_filter))
             position_counts.append((position, reads_at_position))
             total_reads += reads_at_position
 
@@ -155,6 +170,8 @@ def iter_pause_score_records(
     count_width: int = 3,
     average_denominator: str = "length",
     max_records: int | None = None,
+    one_based_start: bool = False,
+    read_filter: str = "nofilter",
 ):
     resolved_protein_col = detect_column(cds_df, PROTEIN_COLUMN_CANDIDATES, protein_col)
     for required_col in (reference_col, start_col, end_col):
@@ -180,6 +197,8 @@ def iter_pause_score_records(
                 codon_step=codon_step,
                 count_width=count_width,
                 average_denominator=average_denominator,
+                one_based_start=one_based_start,
+                read_filter=read_filter,
             )
             for record in records:
                 yield record
@@ -212,6 +231,8 @@ def write_pause_scores_from_bam(
     average_denominator: str = "length",
     chunk_size: int = 100_000,
     max_records: int | None = None,
+    one_based_start: bool = False,
+    read_filter: str = "nofilter",
 ) -> dict[str, Any]:
     cds_df = pd.read_csv(cds_csv, dtype={reference_col: str}, low_memory=False)
     resolved_protein_col = detect_column(cds_df, PROTEIN_COLUMN_CANDIDATES, protein_col)
@@ -234,6 +255,8 @@ def write_pause_scores_from_bam(
         count_width=count_width,
         average_denominator=average_denominator,
         max_records=max_records,
+        one_based_start=one_based_start,
+        read_filter=read_filter,
     ):
         rows.append(record)
         if len(rows) >= chunk_size:
@@ -261,6 +284,8 @@ def write_pause_scores_from_bam(
         "trim_start_nt": int(trim_start_nt),
         "trim_end_nt": int(trim_end_nt),
         "average_denominator": average_denominator,
+        "one_based_start": bool(one_based_start),
+        "read_filter": read_filter,
     }
 
 

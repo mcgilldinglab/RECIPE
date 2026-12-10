@@ -294,6 +294,16 @@ def build_parser() -> argparse.ArgumentParser:
     v2.add_argument("--cds-features-csv", default=None, help="v2: CDS codon features (default data/single_cell/gene_cds_features.csv).")
     v2.add_argument("--condition-centring", choices=("all", "ribo"), default="all",
                     help="v2: centring of perturbation conditions before the condition module.")
+    v2.add_argument("--head-mode", choices=("gene", "cell"), default="gene",
+                    help="v2: 'gene' (default) collapses the phase-2 cell-graph head to its control-cell mean per gene, so cell-to-cell "
+                         "variation comes only from the Ribo-seq deviation term (the loss sees only control-cell means, so this leaves "
+                         "training and all gene-level metrics unchanged); 'cell' keeps the per-cell head output (first v2 release).")
+    v2.add_argument("--base-features", choices=("all", "no_ppi"), default="all",
+                    help="v2: features of the gene-level base (OLS): 'all' = control pseudo-bulk input, detection fraction and PPI "
+                         "training-neighbour label; 'no_ppi' drops the PPI-neighbour label (ablation).")
+    v2.add_argument("--deviation-smoothing", choices=("knn", "none"), default="knn",
+                    help="v2: Ribo-seq deviation averaged over the cell and its within-condition kNN neighbours ('knn', default) or the "
+                         "cell's own input ('none'; e.g. when each 'cell' is a bulk library and the conditions are not given as fractions).")
     parser.add_argument("--bulk-module-args", default="", help=argparse.SUPPRESS)
     parser.add_argument(
         "--phase1-rnaseq-pseudo-bulk-finetuning-args",
@@ -334,7 +344,7 @@ def _run_scriboseq_v2(args: argparse.Namespace) -> dict:
         n_neighbors=args.phase2_n_neighbors, n_pcs=args.phase2_n_pcs, graph_seed=args.graph_seed, deviation_lambda=args.deviation_lambda,
         translatome_csv=args.translatome_csv,
         cds_features_csv=args.cds_features_csv or (data_root / "single_cell" / "gene_cds_features.csv"),
-        centring=args.condition_centring,
+        centring=args.condition_centring, head_mode=args.head_mode, deviation_smoothing=args.deviation_smoothing, base_features=args.base_features,
     )
 
 

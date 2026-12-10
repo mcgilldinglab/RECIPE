@@ -15,10 +15,19 @@ Pipeline (one gene split shared by every phase; the split never uses test genes 
     of the input, detection fraction over all cells, mean label of the gene's PPI neighbours among the training genes);
   - cell-graph head: GraphSAGE (mean aggregation) on a cell-cell kNN graph built within each condition on PCA coordinates of the input,
     then an MLP with a linear output (one graph per gene, node features ``z``);
-  - Ribo-seq deviation: the cell's input smoothed over its graph neighbours, minus the control-cell mean (zero control mean);
+  - Ribo-seq deviation: the cell's input minus the control-cell mean (zero control mean), by default first averaged over the cell
+    and its graph neighbours (``deviation_smoothing="knn"``; ``"none"`` uses the cell's own input);
   - loss: mean squared error between the control-cell mean prediction and the bulk label on the training genes; early stopping on
     the validation-gene R^2 (patience 50, <= 391 epochs); a run with negative validation R^2 or a constant output is restarted with
     seed + 1000.
+  - What is supervised: only the control-cell MEAN of each gene enters the loss, validation and test. The head's variation between
+    cells is therefore not identified by training, and by default (``head_mode="gene"``) the head is collapsed to its control-cell
+    mean per gene before prediction. This leaves the control-cell mean, and so the loss, every validation / test metric and the
+    selected epoch, unchanged; the cell-to-cell variation of the output is then exactly lambda * deviation. ``head_mode="cell"``
+    keeps the per-cell head output (first v2 release).
+  - lambda is a fixed assumption, not a fitted weight: the deviation has zero control-cell mean, so it contributes nothing to the
+    loss and no training signal can set it. lambda = 1 assumes that a cell's log2 protein deviation equals its (smoothed) log2
+    Ribo-seq deviation; lambda = 0 gives every cell of a gene the same prediction.
 * Condition module (:func:`fit_condition_module` / :func:`apply_condition_module`, optional): for perturbation conditions with a bulk
   translatome (e.g. AHA nascent-protein proteomics), a ridge regression (alpha by 5-fold CV) on the training genes maps gene features
   (CDS length and Arg/Leu codon content, pausing, Ribo-seq change, mean translatome change of PPI neighbours among the training genes)
@@ -45,6 +54,7 @@ from torch_geometric.data import Data
 from torch_geometric.nn import SAGEConv
 from torch_geometric.utils import add_self_loops, from_scipy_sparse_matrix
 
+from .bulk_data import load_ppi_matrix
 from .models import RBULK
 from .utils import remap_legacy_rbulk_state_dict
 
@@ -80,10 +90,8 @@ def r2_score_np(y: np.ndarray, p: np.ndarray) -> float:
 
 
 def load_ppi_coo(ppi_csv: str | Path) -> sp.coo_matrix:
-    ppi_csv = Path(ppi_csv)
-    if ppi_csv.suffix == ".npz":
-        return sp.load_npz(ppi_csv).tocoo()
-    return sp.coo_matrix(pd.read_csv(ppi_csv).to_numpy(dtype=np.float32))
+    """PPI matrix (CSV with or without a header row, or NPZ); same reader and checks as the bulk modules."""
+    return load_ppi_matrix(ppi_csv)
 
 
 def binary_adjacency(ppi: sp.spmatrix) -> sp.csr_matrix:
@@ -260,19 +268,38 @@ def smoothed_deviation(cell_by_gene: np.ndarray, edge_index: torch.Tensor, rich_
     return (smooth - smooth[rich_mask].mean(0, keepdims=True)).astype(np.float32)
 
 
+def cell_deviation(cell_by_gene: np.ndarray, rich_mask: np.ndarray) -> np.ndarray:
+    """Unsmoothed deviation: the cell's own input minus the control-cell mean per gene."""
+    x = np.asarray(cell_by_gene, dtype=np.float64)
+    return (x - x[rich_mask].mean(0, keepdims=True)).astype(np.float32)
+
+
+HEAD_MODES = ("gene", "cell")
+DEVIATION_SMOOTHING = ("knn", "none")
+
+
+BASE_FEATURES = ("all", "no_ppi")
+
+
 def gene_level_base(per_cell_input: np.ndarray, raw_counts: np.ndarray, rich_mask: np.ndarray, labels: np.ndarray,
-                    train_ids: np.ndarray, ppi: sp.spmatrix) -> tuple[np.ndarray, dict[str, Any]]:
-    """OLS on the training genes of [control pseudo-bulk input, detection fraction, PPI training-neighbour mean label]."""
+                    train_ids: np.ndarray, ppi: sp.spmatrix, features: str = "all") -> tuple[np.ndarray, dict[str, Any]]:
+    """OLS on the training genes of [control pseudo-bulk input, detection fraction, PPI training-neighbour mean label].
+
+    ``features="no_ppi"`` drops the PPI training-neighbour label (ablation of the strongest gene feature)."""
     from sklearn.linear_model import LinearRegression
+
+    if features not in BASE_FEATURES:
+        raise ValueError(f"unknown base features {features!r}; use one of {BASE_FEATURES}")
 
     adj = binary_adjacency(ppi)
     is_train = np.zeros(len(labels))
     is_train[train_ids] = 1.0
     count = adj @ is_train
     neighbour_label = np.where(count > 0, (adj @ (is_train * labels)) / np.maximum(count, 1), labels[train_ids].mean())
-    features = np.column_stack([per_cell_input[:, rich_mask].mean(1), (raw_counts > 0).mean(1), neighbour_label])
-    fit = LinearRegression().fit(features[train_ids], labels[train_ids])
-    return fit.predict(features).astype(np.float32), {"coef": fit.coef_.tolist(), "intercept": float(fit.intercept_)}
+    columns = [per_cell_input[:, rich_mask].mean(1), (raw_counts > 0).mean(1)] + ([neighbour_label] if features == "all" else [])
+    design = np.column_stack(columns)
+    fit = LinearRegression().fit(design[train_ids], labels[train_ids])
+    return fit.predict(design).astype(np.float32), {"coef": fit.coef_.tolist(), "intercept": float(fit.intercept_), "features": features}
 
 
 class CellGraphHead(nn.Module):
@@ -291,14 +318,23 @@ class CellGraphHead(nn.Module):
 
 
 class Phase2Model:
-    """Trained phase-2 predictor: base[g] + head(z[:, g]) + lambda * deviation[:, g]."""
+    """Trained phase-2 predictor: max(0, base[g] + head(z[:, g]) + lambda * deviation[:, g]) (``nonnegative``, default True).
+
+    ``head_mode="gene"``: the head output of gene g is replaced by its mean over the control cells (one value per gene, the same for
+    every cell); the control-cell mean of the prediction is identical in both modes."""
 
     def __init__(self, head: CellGraphHead, z: np.ndarray, base: np.ndarray, deviation: np.ndarray | None, lam: float,
-                 edge_index: torch.Tensor, device: torch.device):
+                 edge_index: torch.Tensor, device: torch.device, rich_mask: np.ndarray | None = None, head_mode: str = "gene",
+                 nonnegative: bool = True):
+        if head_mode not in HEAD_MODES:
+            raise ValueError(f"unknown head_mode {head_mode!r}; use one of {HEAD_MODES}")
+        if head_mode == "gene" and rich_mask is None:
+            raise ValueError("head_mode='gene' needs the control-cell mask")
         self.head, self.z, self.base, self.deviation, self.lam = head, z, base, deviation, lam
-        self.edge_index, self.device = edge_index.to(device), device
+        self.edge_index, self.device, self.head_mode, self.nonnegative = edge_index.to(device), device, head_mode, nonnegative
         self.base_t = torch.tensor(base, device=device)
         self.dev_t = torch.tensor(deviation, device=device) if deviation is not None else None
+        self.rich_t = torch.as_tensor(np.asarray(rich_mask, dtype=bool), device=device) if rich_mask is not None else None
 
     def _batch(self, gene_ids: np.ndarray) -> torch.Tensor:
         return torch.from_numpy(np.ascontiguousarray(np.transpose(self.z[:, gene_ids, :], (1, 0, 2)))).float().to(self.device)
@@ -306,6 +342,8 @@ class Phase2Model:
     def cell_values(self, gene_ids: np.ndarray) -> torch.Tensor:
         """genes x cells prediction without the gene-level base"""
         out = self.head(self._batch(gene_ids), self.edge_index)
+        if self.head_mode == "gene":
+            out = out[:, self.rich_t].mean(1, keepdim=True).expand_as(out)
         if self.dev_t is not None:
             out = out + self.lam * self.dev_t[:, torch.as_tensor(gene_ids, device=self.device)].T
         return out
@@ -325,7 +363,10 @@ class Phase2Model:
             for i in range(0, n_genes, batch_size):
                 g = np.arange(i, min(i + batch_size, n_genes))
                 out[:, g] = self.cell_values(g).T.cpu().numpy()
-        return out + self.base[None, :]
+        out = out + self.base[None, :]
+        # protein abundance cannot be negative: the prediction (label scale log2(protein / median + 1)) is truncated at 0, as the output ReLU
+        # of the original phase-2 head; training and validation use the untruncated control-cell mean
+        return np.maximum(out, 0.0) if self.nonnegative else out
 
 
 def train_phase2(
@@ -343,13 +384,15 @@ def train_phase2(
     batch_size: int = 64,
     max_epochs: int = 391,
     patience: int = 50,
+    head_mode: str = "gene",
+    nonnegative: bool = True,
 ) -> tuple[Phase2Model, dict[str, Any]]:
     train_ids, val_ids, test_ids = (np.asarray(s) for s in split)
     y = torch.tensor(labels, dtype=torch.float32, device=device)
     rich_t = torch.tensor(rich_mask, device=device)
     set_all_seeds(seed)
     head = CellGraphHead(z.shape[2]).to(device)
-    model = Phase2Model(head, z, base, deviation, lam, edge_index, device)
+    model = Phase2Model(head, z, base, deviation, lam, edge_index, device, rich_mask=rich_mask, head_mode=head_mode, nonnegative=nonnegative)
     optimizer = torch.optim.Adam(head.parameters(), lr=learning_rate)
     best, counter, best_state, best_epoch, epoch = -np.inf, 0, None, 0, 0
     for epoch in range(1, max_epochs + 1):
@@ -376,7 +419,8 @@ def train_phase2(
     head.eval()
     with torch.no_grad():
         test_r2 = r2_score_np(labels[test_ids], model.rich_mean(test_ids, rich_t).cpu().numpy())
-    return model, {"seed": seed, "epochs_run": epoch, "best_epoch": best_epoch, "best_val_r2": best, "test_r2_at_best_val": test_r2}
+    return model, {"seed": seed, "epochs_run": epoch, "best_epoch": best_epoch, "best_val_r2": best, "test_r2_at_best_val": test_r2,
+                   "head_mode": head_mode}
 
 
 def train_phase2_with_restart(*args, seed: int, **kwargs) -> tuple[Phase2Model, np.ndarray, dict[str, Any]]:
@@ -427,11 +471,13 @@ def condition_features(cds_features: pd.DataFrame, per_cell_input: np.ndarray, f
 
 
 def fit_condition_module(features: pd.DataFrame, targets: dict[str, np.ndarray], train_ids: np.ndarray, ppi: sp.spmatrix,
-                         seed: int = 0) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+                         seed: int = 0, val_ids: np.ndarray | None = None) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Ridge (alpha by 5-fold CV) per condition on the training genes with a target; returns the predicted log2 change per gene.
 
     ``targets[cond]`` holds the measured log2 change per gene (NaN where unavailable or held out). Only training genes are used,
-    for the regression and for the PPI-neighbour feature."""
+    for the regression and for the PPI-neighbour feature. With ``val_ids``, the Pearson r between predicted and measured change on
+    the validation genes with a target (never used in the fit) is reported as the held-out accuracy (``val_r``); test genes are
+    never scored here."""
     from sklearn.linear_model import RidgeCV
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
@@ -456,6 +502,12 @@ def fit_condition_module(features: pd.DataFrame, targets: dict[str, np.ndarray],
         shifts[cond] = model.predict(design)
         info[cond] = {"n_train_genes": int(ok.sum()), "alpha": float(model[-1].alpha_), "mean_target": float(np.nanmean(t[ok])),
                       "train_r": float(np.corrcoef(model.predict(design[ok]), t[ok])[0, 1])}
+        if val_ids is not None:
+            val = np.zeros(len(features), dtype=bool)
+            val[np.asarray(val_ids)] = True
+            vok = val & np.isfinite(targets[cond])
+            info[cond]["n_val_genes"] = int(vok.sum())
+            info[cond]["val_r"] = float(np.corrcoef(shifts[cond][vok], targets[cond][vok])[0, 1]) if vok.sum() > 2 else float("nan")
     return shifts, info
 
 
@@ -479,4 +531,4 @@ def apply_condition_module(prediction: np.ndarray, fractions: np.ndarray, shifts
     for cond, shift in shifts.items():
         m = fractions == cond
         out[m] = np.log2(np.maximum(np.exp2(out[m]) - 1.0, 0.0) * np.exp2(shift)[None, :] + 1.0)
-    return out.astype(np.float32)
+    return np.maximum(out, 0.0).astype(np.float32)  # non-negative protein (label scale >= 0)
