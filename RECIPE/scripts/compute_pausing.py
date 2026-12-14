@@ -43,6 +43,12 @@ def _add_cds_score_args(parser: argparse.ArgumentParser) -> None:
         default="length",
         help="Use Length/codon_step or the number of emitted CDS positions for average read-depth normalization.",
     )
+    parser.add_argument("--one-based-start", action="store_true",
+                        help="Treat Start/End as 1-based closed GTF/featureCounts coordinates and convert them to pysam's 0-based windows. "
+                             "Default off: reproduces the original preprocessing and the bundled pausing files (1-nt shifted windows; "
+                             "per-gene high-pause counts r 0.998 with the corrected computation, see docs/parameter_selection.md).")
+    parser.add_argument("--read-filter", choices=("nofilter", "all"), default="nofilter",
+                        help="pysam read filter: 'nofilter' (default, original) or 'all' (skip unmapped, secondary, QC-failed, duplicate reads).")
     parser.add_argument("--chunk-size", type=int, default=100000)
     parser.add_argument("--max-records", type=int, default=None, help="Optional debug limit for emitted pause-score rows.")
 
@@ -98,6 +104,8 @@ def _run_score(args: argparse.Namespace) -> dict[str, object]:
         average_denominator=args.average_denominator,
         chunk_size=args.chunk_size,
         max_records=args.max_records,
+        one_based_start=args.one_based_start,
+        read_filter=args.read_filter,
     )
 
 

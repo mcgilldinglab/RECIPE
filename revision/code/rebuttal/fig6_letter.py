@@ -64,7 +64,7 @@ stats = []
 # ---------- a: HEK293T (fig6_abc_panels.py, split 6, stage-2 seed 15)
 meta = pd.read_csv(A / "brforepridictmeta_dataall.csv", index_col=0); meta = meta[~meta.index.duplicated()]
 expn = pd.read_csv(A / "data/sc11619genes422cell_normalized.csv", index_col=0).fillna(0).T; genes = expn.columns.str.split(".").str[0]
-P = pd.read_csv(SB / "results/confirm_new_splits_r4L1/s6/single_cell_v2/prediction_condition_seed15.csv", index_col=0); P.columns = P.columns.str.split(".").str[0]
+P = pd.read_csv(SB / os.environ.get("FIG6A_PRED", "results/confirm_new_splits_r4L1/s6/single_cell_v2/prediction_condition_seed15.csv"), index_col=0); P.columns = P.columns.str.split(".").str[0]  # 12 Dec: FIG6A_PRED (k sensitivity)
 P = P.loc[:, ~P.columns.duplicated()].reindex(index=expn.index, columns=genes).fillna(0); rich = (meta.reindex(P.index).fraction == "Rich").to_numpy()
 cds = pd.read_csv(R / "RECIPE/data/pausing/cds_annotations.csv"); cds["tx"] = cds.transcript_id_x.astype(str).str.split(".").str[0]
 nc3 = cds.drop_duplicates("tx").set_index("tx").NC3.reindex(genes).fillna(0); y_bulk = np.log2(nc3 / np.median(pd.read_csv(R / "RECIPE/data/bulk/human_reference.csv").NC3) + 1).to_numpy()

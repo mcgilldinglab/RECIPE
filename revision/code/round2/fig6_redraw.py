@@ -22,6 +22,9 @@ nc3 = cds.drop_duplicates("tx").set_index("tx").NC3.reindex(genes).fillna(0)
 y_bulk = np.log2(nc3 / np.median(bulkref.NC3) + 1)
 from sklearn.model_selection import train_test_split
 valid = np.where(nc3.values != 0)[0]; SPLIT_SEED = int(__import__('os').environ.get('SPLIT_SEED', '42')); tr_, tmp = train_test_split(valid, test_size=0.25, random_state=SPLIT_SEED); te_g, _ = train_test_split(tmp, test_size=0.5, random_state=SPLIT_SEED)  # 3 Dec: SPLIT_SEED (default 42)
+if __import__('os').environ.get('SPLIT_CSV'):  # 5 Dec: explicit split file (e.g. the 'known' split): held-out = its test genes
+    _sp = pd.read_csv(__import__('os').environ['SPLIT_CSV']); _tx = _sp.transcript_id.astype(str).str.split('.').str[0]
+    te_g = np.where(pd.Index(nc3.index.astype(str).str.split('.').str[0]).isin(set(_tx[_sp.split == 'test'])))[0]
 
 # bulk cytoplasmic proteomics (An et al. 2020)
 d = pd.read_excel(R / "public/sc_downstream/41586_2020_2446_MOESM9_ESM.xlsx", sheet_name="Fig.4d", header=None)

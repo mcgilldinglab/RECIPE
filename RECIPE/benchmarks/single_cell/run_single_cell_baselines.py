@@ -14,6 +14,10 @@ prediction and y.
     log2(x / m + 1), m = median over the bulk-reference genes of the reference-condition pseudo-bulk: the input of RECIPE's revised
     single-cell model (recipe.single_cell_v2), so that baselines and RECIPE see the same input. Use expression_raw.csv with it.
 --method NoModel: reference without a model; the prediction is the per-cell input itself (Pearson is scale invariant).
+--gene-features recipe3 (with --ppi-csv): add the three gene features of RECIPE's gene-level base (recipe.single_cell_v2.gene_level_base):
+    reference-condition pseudo-bulk of the input, detection fraction over all cells, mean label of the gene's PPI neighbours among the
+    TRAINING genes (training-label mean when it has none). percell: appended to every (cell, gene) row; gene: appended to the gene's
+    profile. Gives the baselines the same gene-level information as RECIPE (review PR #6, M1).
 
 Example (human scRibo-seq, RECIPE split file):
     python run_single_cell_baselines.py --method RF --level percell \
@@ -54,6 +58,9 @@ def parse():
     p.add_argument("--input-normalization", choices=("log1p", "libsize"), default="log1p",
                    help="log1p of the given matrix (default), or library-size normalisation + log2(x/m+1) as RECIPE v2 (raw counts input)")
     p.add_argument("--reference-genes-csv", default=None, help="libsize: table with transcript_id of the bulk-reference genes (default: --median-csv)")
+    p.add_argument("--gene-features", choices=("none", "recipe3"), default="none",
+                   help="recipe3: add RECIPE's three gene-level base features (needs --ppi-csv)")
+    p.add_argument("--ppi-csv", default=None, help="recipe3: gene x gene PPI matrix in the expression gene order (CSV, header optional)")
     p.add_argument("--seeds", type=int, nargs="+", default=[0, 8, 12, 24, 48])
     p.add_argument("--svm-rows", type=int, default=20000)
     p.add_argument("--krr-rows", type=int, default=8000)
@@ -61,6 +68,23 @@ def parse():
     p.add_argument("--save-matrix", action="store_true", help="percell: write the cells x genes prediction matrix per seed")
     p.add_argument("--output-dir", required=True)
     return p.parse_args()
+
+
+def load_adjacency(path, n):
+    """Binary symmetric adjacency without self loops from a gene x gene CSV (header row of column indices optional)."""
+    with open(path) as handle:
+        first = handle.readline().strip().split(",")
+    try:
+        [float(v) for v in first]; numeric = True
+    except ValueError:
+        numeric = False
+    M = pd.read_csv(path, header=None, skiprows=0 if numeric else 1).to_numpy(np.float32)
+    if numeric and np.array_equal(M[0], np.arange(M.shape[1], dtype=np.float32)):
+        M = M[1:]
+    assert M.shape == (n, n), f"PPI matrix {M.shape} does not match {n} genes"
+    import scipy.sparse as sp
+    A = sp.csr_matrix((M != 0).astype(np.float64)); A.setdiag(0); A.eliminate_zeros()
+    return A
 
 
 def strip(ids):
@@ -98,10 +122,19 @@ def main():
     else:
         X = np.log1p(np.clip(expn.to_numpy(np.float32), 0, None))  # genes x cells
 
+    G3 = None
+    if a.gene_features == "recipe3":
+        if not a.ppi_csv:
+            raise SystemExit("--gene-features recipe3 needs --ppi-csv")
+        A = load_adjacency(a.ppi_csv, len(genes)); is_tr = np.zeros(len(genes)); is_tr[tr] = 1.0; cnt = A @ is_tr
+        nb = np.where(cnt > 0, (A @ (is_tr * y)) / np.maximum(cnt, 1), y[tr].mean())
+        G3 = np.column_stack([X[:, ref].mean(1), (expn.to_numpy() > 0).mean(1), nb]).astype(np.float32)
+        log("gene features recipe3 (pseudo-bulk, detection, PPI training-neighbour label)")
+
     if a.method == "NoModel":  # no fitting: prediction = per-cell input
         def metrics0(idx):
             t, p_ = y[idx], X[idx][:, ref].mean(1); return {"pearson": pearsonr(t, p_)[0], "spearman": spearmanr(t, p_)[0], "r2": r2_score(t, p_)}
-        r = {"method": "NoModel", "level": a.level, "seed": -1, "input_normalization": a.input_normalization}
+        r = {"method": "NoModel", "level": a.level, "seed": -1, "input_normalization": a.input_normalization, "gene_features": a.gene_features}
         for nm, idx in (("train", tr), ("val", va), ("test", te)):
             r.update({f"{nm}_{k}": v for k, v in metrics0(idx).items()})
         pd.DataFrame([r]).to_csv(out / f"NoModel_{a.level}_runs.csv", index=False); log("NoModel", {k: round(v, 4) for k, v in r.items() if k.startswith("test_")})
@@ -111,10 +144,13 @@ def main():
 
     if a.level == "percell":
         def rows(g_idx, c_idx):
-            return X[np.ix_(np.asarray(g_idx), np.asarray(c_idx))].T.reshape(-1, 1)  # cell-major (cell, gene) rows, 1 feature
+            r = X[np.ix_(np.asarray(g_idx), np.asarray(c_idx))].T.reshape(-1, 1)  # cell-major (cell, gene) rows, 1 feature
+            return r if G3 is None else np.hstack([r, np.tile(G3[np.asarray(g_idx)], (len(c_idx), 1))])
         rc = np.where(ref)[0]
         Xtr, ytr = rows(tr, rc), np.tile(y[tr], len(rc)); Xva, yva = rows(va, rc), np.tile(y[va], len(rc))
     else:
+        if G3 is not None:
+            X = np.hstack([X, G3])
         Xtr, ytr, Xva, yva = X[tr], y[tr], X[va], y[va]
     scaler = StandardScaler().fit(Xtr)  # training rows only
 
@@ -184,7 +220,8 @@ def main():
 
     res = []
     for s in a.seeds:
-        m = fit(best, s); r = {"method": a.method, "level": a.level, "seed": s, "input_normalization": a.input_normalization, **best}
+        m = fit(best, s); r = {"method": a.method, "level": a.level, "seed": s, "input_normalization": a.input_normalization,
+                               "gene_features": a.gene_features, **best}
         for nm, idx in (("train", tr), ("val", va), ("test", te)):
             r.update({f"{nm}_{k}": v for k, v in metrics(idx, predict_genes(m, idx)).items()})
         res.append(r); log("seed", s, {k: round(v, 4) for k, v in r.items() if k.startswith("test_")})

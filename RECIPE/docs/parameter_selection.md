@@ -18,6 +18,25 @@ sequence) exceeds τ (`scripts/compute_pausing.py`, `--threshold`). Over 2.5–5
 to 0.754 in human and from 0.750 to 0.754 in mouse, which is smaller than the variation between random seeds (Supplementary
 Fig. S12). τ = 3.3 lies within this stable range.
 
+### Coordinates and read filter of the pause scores
+
+The original preprocessing, which produced the bundled pausing files, passes the CDS `Start` of the annotation (1-based, from the GTF
+through featureCounts) directly to pysam's 0-based `count()`. As a result, every 3-nt counting window is shifted by 1 nt. It also
+uses pysam's default read filter, which keeps secondary and duplicate reads. `scripts/compute_pausing.py` keeps this behaviour by
+default, so it reproduces the bundled files.
+
+We checked the effect on a Ribo-seq BAM (Ribo-WT1: 1,000 random genes with at least 50 CDS reads, 640,436 codon positions, about 30
+high-pause positions per gene at τ = 3.3):
+
+| Variant | Per-gene high-pause counts vs default | Per-position pause score vs default |
+|---|---|---|
+| Correct 1-based conversion (`--one-based-start`) | Pearson r 0.998, Spearman 0.989; mean absolute difference 1.5 positions | r 0.979 |
+| Skip secondary / duplicate / QC-failed reads (`--read-filter all`) | identical | identical |
+
+The read filter changes nothing for these BAMs: the input BAMs are duplicate-removed (`rmDup`) and contain no secondary alignments
+(samtools flagstat: 0 secondary, 0 duplicates). The 1-nt shift changes the pausing feature only marginally, so the bundled files
+and all results are kept. Use `--one-based-start --read-filter all` for new data.
+
 ## Refinement thresholds (PPI refinement, Module C)
 
 In the revised Figure 5 procedure every protein pair is scored symmetrically (the score of (i, j) equals that of (j, i)) and
