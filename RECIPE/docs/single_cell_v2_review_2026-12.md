@@ -1,6 +1,15 @@
 # Review of the single-cell Ribo-seq module v2 (December 2026)
 
-Reviewed commit: `ae48caf` (`main`, 2026-12-05). **No code changes.**
+Reviewed commit: `ae48caf` (`main`, 2026-12-05). Re-checked at `1014145` (`main`, 2026-12-10). **No code changes.**
+
+Findings fixed at `1014145` were removed; the remaining findings keep their IDs:
+
+- H1 (cell-level outputs neither supervised nor evaluated): `docs/reproduction.md` and the run summary now state that only the Rich-cell
+  mean is supervised and that the reported metrics are pseudo-bulk metrics. By default (`--head-mode gene`) the cell-graph head is
+  collapsed to one value per gene.
+- M2 (hard-coded defaults, selection bias on split 42): split 42 is marked as a development split. Figures 6 a and 7 f use ten new
+  splits × ten phase-2 seeds with a summary fixed in advance (`revision/FIGURE_INDEX.md`).
+- L2 (scTranslator on the old split): the Figure 7 f scTranslator run uses the unified splits and scores test genes only.
 
 This is a methodological review. It asks whether the revised scRibo-seq branch of Module D (`--assay scriboseq --scriboseq-model v2`) and the
 single-cell benchmark support the claims made from their outputs. It complements #5, a code review at `53805ab`, which predates v2.
@@ -12,28 +21,21 @@ Files reviewed:
 - `benchmarks/single_cell/run_single_cell_baselines.py`
 - `revision/code/round2/build_unified_sc_split.py` and `data/splits/single_cell_split_rs42.csv`
 
-Line links point to `ae48caf`.
+Line links point to `ae48caf`. The "Status at `1014145`" notes describe what has changed since.
 
 ## Summary
 
 As a model of **pseudo-bulk** protein abundance from single-cell Ribo-seq, evaluated on held-out genes, v2 is sound and much more
-rigorous than the first release. As a model of **single-cell** protein abundance, it is not validated:
-
-- The loss and the only evaluation metric see just the mean over the 64 Rich cells.
-- The cell-to-cell and between-condition structure of the outputs comes from design choices. These are a fixed Ribo-seq deviation term
-  and, with the condition module, a constant shift per gene.
-
-Claims and statistics built on per-cell outputs should be narrowed to match.
+rigorous than the first release, and the documentation now says that only the pseudo-bulk is supervised. The cell-to-cell and
+between-condition structure of the outputs still comes from design choices: a fixed Ribo-seq deviation term and, with the condition
+module, a constant shift per gene. Statistics built on per-cell outputs should be read with that in mind.
 
 | ID | Severity | Finding |
 |----|----------|---------|
-| H1 | High | Cell-level outputs are neither supervised nor evaluated |
 | H2 | High | The Ribo-seq deviation term is fixed, not learned (λ = 1, no training signal) |
 | H3 | High | With the condition module, a condition's effect is one constant per gene, and tests that treat cells as samples are pseudo-replicated |
 | M1 | Medium | The benchmark cannot separate RECIPE's extra inputs from the model, and the key ablation (gene-level base alone) is missing |
-| M2 | Medium | Hard-coded defaults have no documented source, so results on split 42 may carry selection bias |
 | L1 | Low | Matching the scale does not address the sparsity of single-cell input (71% zeros per cell vs 11% in the pseudo-bulk) |
-| L2 | Low | The scTranslator comparison still uses the old split |
 
 ## What is sound (checked)
 
@@ -62,29 +64,6 @@ Claims and statistics built on per-cell outputs should be narrowed to match.
 
 ## Findings
 
-### H1 — Cell-level outputs are neither supervised nor evaluated
-
-Where: `train_phase2`, training loop
-[L355–L364](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L355-L364)
-and evaluation
-[L366–L378](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L366-L378).
-
-The only supervision is the MSE between the mean prediction over Rich cells and the bulk label of each training gene
-([L362](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L362)).
-
-- **Most cells never enter the loss.** 64 of the 421 cells are Rich. The other 357 (Arg3h 93, Arg6h 62, Leu3h 110, Leu6h 92) never enter the
-  loss. Because the cell graph is built within each condition, these cells cannot reach Rich cells through message passing either.
-- **Per-cell values among Rich cells are unconstrained.** Any spread of per-cell values with the right mean gives the same loss.
-- **Evaluation sees only the mean.** Validation and test also score only the Rich-cell mean. The headline "held-out-gene r of the Rich
-  pseudo-bulk 0.74" is therefore a pseudo-bulk metric.
-
-**Impact:** `prediction_seed*.csv` holds a value for every cell, but nothing in training or evaluation constrains or checks those values.
-Neither statements about single-cell protein abundance nor downstream analyses of per-cell predictions are supported by the reported
-metric.
-
-**Suggestion:** describe the output as predicted pseudo-bulk abundance plus per-cell variation imposed by the model. If any cell-resolved
-protein measurement exists for these conditions, even a few markers by imaging or flow cytometry, use it as a cell-level check.
-
 ### H2 — The Ribo-seq deviation term is fixed, not learned
 
 Where: `smoothed_deviation`
@@ -99,19 +78,19 @@ and the default λ
 The deviation term is each cell's input averaged over its graph neighbours, minus the Rich-cell mean. Rich cells have only Rich
 neighbours, so the term's mean over Rich cells is exactly zero.
 
-- It therefore adds nothing to the loss described in H1.
+- It therefore adds nothing to the loss, which sees only the Rich-cell mean of each gene.
 - It gets no fitted weight: λ = 1 is a fixed default.
 - The model thereby assumes that a cell's protein deviation in log2 space equals its smoothed Ribo-seq deviation, 1:1.
 
-**Impact:** much of the per-cell and between-condition difference in `prediction_seed*.csv` is the smoothed input copied into the output.
+**Impact:** the per-cell and between-condition differences in `prediction_seed*.csv` are the smoothed input copied into the output.
 Cell-level analyses of these outputs, such as clustering or deprivation vs Rich without the condition module, risk re-discovering the
 Ribo-seq differences they started from.
 
-**Suggestion:**
+**Suggestion:** report results with `--deviation-lambda 0` and `0.5` alongside `1`.
 
-- Report results with `--deviation-lambda 0` and `0.5` alongside `1`.
-- Report how much of the between-cell variance comes from the deviation term (`between_cell_var_share` is already in the summary).
-- State the 1:1 assumption explicitly.
+**Status at `1014145`:** `docs/reproduction.md` and the run summary now state that λ is a fixed assumption, not a fitted weight. With the
+new default `--head-mode gene`, the cell-to-cell variation of the output is exactly λ × the deviation. No result with another λ is
+reported.
 
 ### H3 — With the condition module, a condition's effect is one constant per gene, and tests that treat cells as samples are pseudo-replicated
 
@@ -140,15 +119,15 @@ Consequences:
    ([L29](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L29)).
    After 3 h, how far abundance has moved depends on each protein's half-life, not only on the change in synthesis. Comparisons should be
    framed that way.
-4. **Only the training fit is reported.** The condition module reports `train_r`
-   ([L457–L458](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L457-L458)),
-   with no held-out accuracy.
 
 **Suggestion:**
 
 - Test condition effects at the gene level, or on pseudo-bulks with the two batches (HEK293T-Starv1 and Starv2) as replicates.
 - Leave Arg6h and Leu6h out of analyses that use the condition module, or document that their difference from Rich is zero by design.
-- Report a cross-validated r between the predicted shift and the measured translatome change.
+
+**Status at `1014145`:** the condition module now reports a held-out `val_r` on the validation genes, so the earlier point that only
+the training fit was reported is removed. Supplementary Figure S6 c, d (`revision/code/round2/fig6_redraw.py`, unchanged and marked
+pending in `revision/FIGURE_INDEX.md`) still tests Arg and Leu cells against Rich cells with cells as samples.
 
 ### M1 — The benchmark cannot separate the effect of RECIPE's extra inputs from the effect of the model, and the gene-level-base ablation is missing
 
@@ -186,33 +165,9 @@ extra inputs and how much from the model (the GraphSAGE head and the deviation t
 
 Base claims that the model itself adds accuracy on (a)–(c). In the README, list the inputs RECIPE uses beyond expression.
 
-### M2 — Hard-coded defaults have no documented source, so results on split 42 may carry selection bias
-
-Where:
-
-- `train_phase2` defaults
-  ([L341–L345](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2.py#L341-L345)):
-  λ = 1, learning rate 1e-2, at most 391 epochs, patience 50.
-- `run_single_cell_v2` defaults
-  ([L87–L91](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/src/recipe/single_cell_v2_workflow.py#L87-L91)):
-  k = 3, 50 PCs, fine-tuning seed 8.
-- Default `--phase2-seeds 15`
-  ([`run_module_d.py` L289](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/scripts/run_module_d.py#L289)).
-- Default split rs42
-  ([L313–L315](https://github.com/mcgilldinglab/RECIPE/blob/ae48caf777f67e7a5cbee17e72dfbfc7f126ea00/RECIPE/scripts/run_module_d.py#L313-L315)).
-
-These values are oddly specific (for example, 391 epochs), and where they come from is not documented. `data/splits/README.md` says rs42 is
-the split of the earlier single-split analysis. In that analysis, before `a530dbba`, runs and checkpoints were selected on test metrics,
-and phase 0 shared 387 of the 507 test genes. If any of these defaults were chosen while looking at results on rs42, the rs42 numbers
-carry that selection: r 0.74, and the 0.97–1.00 agreement with the revision analyses in `docs/reproduction.md`. The revision's five
-splits (0, 5, 12, 1105, 1) are the right basis for the headline numbers.
-
-**Suggestion:**
-
-- Document where each default comes from.
-- Confirm the defaults were fixed before the five splits were run.
-- Report mean ± SD over the five splits × all phase-2 seeds, with no seed selection.
-- Mark rs42 as a development split.
+**Status at `1014145`:** the ablations are running for Figure 7 f, which `revision/FIGURE_INDEX.md` marks as pending. The no-head
+ablation (`revision/code/round2/nohead_condition_ablation.py`) covers (a) and (b): its held-out-gene r equals that of the base alone by
+construction, because the deviation has zero Rich mean. (c) is `--base-features no_ppi`. The benchmark README sentence is unchanged.
 
 ### L1 — Matching the scale does not address single-cell sparsity
 
@@ -230,23 +185,17 @@ the encoder in terms of sparsity.
 
 **Suggestion:** check how stable the embeddings `z` are on pseudo-bulks downsampled to single-cell depth.
 
-### L2 — The scTranslator comparison still uses the old split
-
-`benchmarks/single_cell/README.md` notes that `prepare_single_cell_sctranslator_data.py` and `run_sctranslator_chunked_inference.py` still
-use the split in `benchmark_utils.py`. Until that changes, scTranslator numbers cannot be compared with RECIPE's (#5 H5 appears still open).
-
 ## Recommended additional analyses (priority order)
 
 1. **Ablations (M1).** The base-only result needs no training.
 2. **λ sensitivity (H2):** `--deviation-lambda 0 / 0.5 / 1`.
-3. **Five splits × all seeds, with defaults frozen (M2).**
-4. **Gene-level or batch-replicate tests for condition effects (H3).**
-5. **Wording:** "predicted pseudo-bulk protein abundance with per-cell variation derived from Ribo-seq", not "single-cell protein
-   abundance".
+3. **Gene-level or batch-replicate tests for condition effects (H3).**
 
 ## How this was checked
 
 - Read the files listed above at `ae48caf`.
+- Re-checked at `1014145` by reading the diff since `ae48caf`, `revision/FIGURE_INDEX.md` and the Figure 6 and 7 scripts it names for
+  these findings. The rest of the revision code added in that diff was not reviewed.
 - Ran data checks on files tracked in Git:
   - `single_cell_split_rs42.csv`: split sizes and labelled nodes;
   - `pausing/cds_annotations.csv`: gene names of the labelled nodes;
