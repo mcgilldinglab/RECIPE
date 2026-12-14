@@ -21,6 +21,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the lightweight packaged data-build steps.")
     parser.add_argument("--rebuild-aliases", action="store_true")
     parser.add_argument("--manifest-json", default="data/alias_manifest.json")
+    parser.add_argument(
+        "--cpm-output-csv",
+        default=str(Path(SINGLE_CELL_TRANSFER_CONFIG.expression_csv).with_name("expression_cpm.csv")),
+        help="Output of the CPM-normalised single-cell matrix. The bundled expression_normalized.csv (original "
+        "gene-specific normalisation, input of the legacy single-cell model) is never overwritten.",
+    )
+    parser.add_argument("--overwrite", action="store_true", help="Replace an existing, different --cpm-output-csv.")
     args = parser.parse_args()
 
     summary = {}
@@ -38,9 +45,10 @@ def main() -> None:
             output_csv=Path(config.ppi_csv).with_name(f"{species}_coexpression.csv"),
         )
 
-    summary["single_cell_normalized"] = normalize_gene_by_cell_matrix(
+    summary["single_cell_cpm"] = normalize_gene_by_cell_matrix(
         expression_csv=SINGLE_CELL_TRANSFER_CONFIG.expression_csv,
-        output_csv=SINGLE_CELL_TRANSFER_CONFIG.expression_normalized_csv,
+        output_csv=args.cpm_output_csv,
+        overwrite=args.overwrite,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

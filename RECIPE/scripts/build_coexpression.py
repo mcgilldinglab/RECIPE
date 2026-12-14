@@ -18,6 +18,16 @@ def main() -> None:
     parser.add_argument("--data-root", default=None, help="Directory containing RECIPE data subfolders.")
     parser.add_argument("--reference-csv", default=None, help="Reference CSV used to compute coexpression.")
     parser.add_argument("--output-csv", default=None)
+    parser.add_argument(
+        "--expression-columns",
+        default=None,
+        help="Comma-separated reference columns to correlate (default: the Ribo-seq columns rNC*/rKD*).",
+    )
+    parser.add_argument(
+        "--include-protein-columns",
+        action="store_true",
+        help="Also use the protein target columns NC*/KD* (first-release behaviour; only affects the Module C summary).",
+    )
     args = parser.parse_args()
 
     if args.data_root is not None:
@@ -34,7 +44,17 @@ def main() -> None:
         reference_csv = config.reference_csv
         output_csv = args.output_csv or Path(config.ppi_csv).with_name(f"{args.species}_coexpression.csv")
 
-    summary = build_coexpression_matrix(reference_csv=reference_csv, output_csv=output_csv)
+    expression_columns = (
+        [column.strip() for column in args.expression_columns.split(",") if column.strip()]
+        if args.expression_columns
+        else None
+    )
+    summary = build_coexpression_matrix(
+        reference_csv=reference_csv,
+        output_csv=output_csv,
+        expression_columns=expression_columns,
+        include_protein_columns=args.include_protein_columns,
+    )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
 

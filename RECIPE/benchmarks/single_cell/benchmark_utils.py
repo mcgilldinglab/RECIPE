@@ -127,6 +127,43 @@ def split_cells_and_genes(
     }
 
 
+def gene_split_from_csv(split_csv: Path, gene_ids: np.ndarray) -> dict[str, np.ndarray]:
+    """Gene indices (positions in ``gene_ids``) of the train / val / test genes of a RECIPE split CSV (for example
+    ``data/splits/single_cell_split_rs<seed>.csv``; column ``split`` plus ``transcript_id`` and/or ``node_index``).
+    With ``transcript_id`` the genes are matched by id (version suffix ignored; genes absent from the CSV are
+    unlabelled); otherwise ``node_index`` (or the row order) must index ``gene_ids`` directly."""
+    df = pd.read_csv(split_csv)
+    if "split" not in df.columns:
+        raise ValueError(f"Split CSV must have a 'split' column: {split_csv}")
+    labels = df["split"].astype(str).str.lower().to_numpy()
+    gene_ids = np.asarray([str(g).split(".")[0] for g in gene_ids], dtype=object)
+    if "transcript_id" in df.columns:
+        tx = df["transcript_id"].astype(str).str.split(".").str[0]
+        if tx.duplicated().any():
+            raise ValueError(f"Split CSV {split_csv} lists {int(tx.duplicated().sum())} transcript_id value(s) twice.")
+        if "node_index" in df.columns and len(df) == len(gene_ids):
+            node_index = df["node_index"].to_numpy(dtype=np.int64)
+            if node_index.min() >= 0 and node_index.max() < len(gene_ids):
+                mismatch = gene_ids[node_index] != tx.to_numpy()
+                if mismatch.any():
+                    raise ValueError(
+                        f"Split CSV {split_csv}: node_index and transcript_id disagree with the expression matrix for "
+                        f"{int(mismatch.sum())} row(s)."
+                    )
+        per_gene = pd.Series(labels, index=tx.to_numpy()).reindex(gene_ids).fillna("unlabeled").to_numpy()
+    else:
+        node_index = df["node_index"].to_numpy(dtype=np.int64) if "node_index" in df.columns else np.arange(len(df))
+        if len(node_index) != len(gene_ids) or len(np.unique(node_index)) != len(node_index):
+            raise ValueError(f"Split CSV {split_csv} must have one row per gene of the expression matrix ({len(gene_ids)}).")
+        per_gene = np.empty(len(gene_ids), dtype=object)
+        per_gene[node_index] = labels
+    out = {name: np.where(per_gene == name)[0] for name in ("train", "val", "test")}
+    empty = [name for name in ("train", "test") if out[name].size == 0]
+    if empty:
+        raise ValueError(f"Split CSV {split_csv} gives no {'/'.join(empty)} genes for this expression matrix.")
+    return out
+
+
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     flat_true = np.asarray(y_true, dtype=np.float64).reshape(-1)
     flat_pred = np.asarray(y_pred, dtype=np.float64).reshape(-1)

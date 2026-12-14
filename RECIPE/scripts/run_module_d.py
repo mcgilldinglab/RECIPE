@@ -9,16 +9,18 @@ from _bootstrap import add_src_to_path
 
 add_src_to_path()
 
+import warnings
+
 from recipe.single_cell_rnaseq_workflow import (
+    SCRNASEQ_NO_PROTEIN_SPLIT_WARNING,
+    default_scrnaseq_args,
     run_phase3_c10_svec_scatter as run_scrnaseq_phase3_c10_svec_scatter,
     run_phase0 as run_scrnaseq_phase0,
     run_phase12 as run_scrnaseq_phase12,
     run_phase3 as run_scrnaseq_phase3,
 )
 from recipe.single_cell_riboseq_workflow import run_single_cell_transfer
-from recipe.single_cell_v2_workflow import run_single_cell_v2
-from recipe.config import SINGLE_CELL_TRANSFER_CONFIG, with_single_cell_input_paths
-from recipe.assets import DATA_ROOT
+from recipe.single_cell_v2_workflow import run_scriboseq_v2_module
 from recipe.assets import MODEL_ROOT
 from recipe.utils import json_sanitize
 
@@ -35,41 +37,17 @@ def _required_path(args: argparse.Namespace, name: str, option: str) -> str:
 
 
 def _default_scrnaseq_args(args: argparse.Namespace, step: str) -> list[str]:
-    output_root = Path(args.output_dir).expanduser().resolve()
-    bundle_dir = _required_path(args, "scrnaseq_bundle_dir", "--scrnaseq-bundle-dir")
-    device = str(args.device)
-    seed = str(args.seed)
-
-    if step == "phase0":
-        return [
-            "--bundle-dir", bundle_dir,
-            "--ppi-path", _required_path(args, "scrnaseq_ppi_path", "--scrnaseq-ppi-path"),
-            "--output-dir", str(output_root / "phase0"),
-            "--seed", seed,
-            "--device", device,
-        ]
-    if step == "phase12":
-        phase0_dir = output_root / "phase0"
-        return [
-            "--bundle-dir", bundle_dir,
-            "--phase0-summary", str(phase0_dir / "summary.json"),
-            "--phase0-model", str(phase0_dir / "best_model.pth"),
-            "--ppi-path", _required_path(args, "scrnaseq_ppi_path", "--scrnaseq-ppi-path"),
-            "--output-root", str(output_root / "phase12"),
-            "--seed", seed,
-            "--device", device,
-        ]
-    if step == "phase3":
-        return [
-            "--bundle-dir", bundle_dir,
-            "--hidden-cache-root", str(output_root / "phase2_hidden_cache"),
-            "--truth-csv", _required_path(args, "nanospins_truth_csv", "--nanospins-truth-csv"),
-            "--mapping-xlsx", _required_path(args, "nanospins_mapping_xlsx", "--nanospins-mapping-xlsx"),
-            "--output-root", str(output_root / "phase3"),
-            "--seed", seed,
-            "--device", device,
-        ]
-    raise ValueError(f"Unsupported scRNA-seq workflow step: {step}")
+    return default_scrnaseq_args(
+        step,
+        output_dir=args.output_dir,
+        bundle_dir=getattr(args, "scrnaseq_bundle_dir", None),
+        ppi_path=getattr(args, "scrnaseq_ppi_path", None),
+        truth_csv=getattr(args, "nanospins_truth_csv", None),
+        mapping_xlsx=getattr(args, "nanospins_mapping_xlsx", None),
+        seed=args.seed,
+        device=args.device,
+        protein_split_csv=getattr(args, "scrnaseq_protein_split_csv", None),
+    )
 
 
 def _split_csv_arg(value: str) -> list[str]:
@@ -154,6 +132,8 @@ def _run_scrnaseq_module_d(args: argparse.Namespace, steps: tuple[str, ...]) -> 
         for step in ("phase0", "phase12", "phase3")
         if step in normalized_steps
     }
+    if not any("--protein-split-csv" in step_args for step_args in forwarded.values()):
+        warnings.warn(SCRNASEQ_NO_PROTEIN_SPLIT_WARNING, RuntimeWarning, stacklevel=2)
     runners = {
         "phase0": run_scrnaseq_phase0,
         "phase12": run_scrnaseq_phase12,
@@ -190,6 +170,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scrnaseq-ppi-path", default=None, help="Numeric PPI matrix in CSV or SciPy sparse NPZ format.")
     parser.add_argument("--nanospins-truth-csv", default=None, help="Matched nanoSPINS protein measurements.")
     parser.add_argument("--nanospins-mapping-xlsx", default=None, help="Cell-to-sample mapping workbook for nanoSPINS.")
+    parser.add_argument(
+        "--scrnaseq-protein-split-csv",
+        default=None,
+        help="scRNA-seq: one protein split (columns protein_id, split in train/val/test) passed to phase 0, phase 12 and "
+        "phase 3, so the test proteins are never a training target. Without it each phase draws its own split and the "
+        "phase-12 test metrics are not held-out (a warning is printed).",
+    )
     parser.add_argument("--bulk-reference-csv", default=None)
     parser.add_argument("--transcript-order-csv", default=None)
     parser.add_argument("--sequence-npy", default=None)
@@ -207,6 +194,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--phase0-split-csv", default=None)
     parser.add_argument("--phase1-split-csv", default=None)
     parser.add_argument("--phase2-split-csv", default=None)
+    parser.add_argument(
+        "--legacy-split-seed",
+        type=int,
+        default=42,
+        help="legacy: random state of the phase-1 and phase-2 gene splits when no split CSV is given (default 42, the "
+        "split of the bundled checkpoints; --seed does not change it).",
+    )
+    parser.add_argument(
+        "--target-median-from-train",
+        action="store_true",
+        help="legacy: compute the median of the target scaling log2(NC3 / median + 1) over training genes only "
+        "(default: bulk reference table, which includes test genes; a minor leak kept so the bundled checkpoints reproduce).",
+    )
+    parser.add_argument(
+        "--allow-full-pickle",
+        action="store_true",
+        help="legacy: allow unpickling a checkpoint outside the bundled models directory that stores a whole Python "
+        "object (can run arbitrary code; trusted files only).",
+    )
     parser.add_argument(
         "--use-bundled-cell-embeddings",
         action="store_true",
@@ -319,32 +325,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_scriboseq_v2(args: argparse.Namespace) -> dict:
-    data_root = Path(args.data_root) if args.data_root else DATA_ROOT
-    if not args.split_csv:  # one gene split for every phase; default: the shipped split with seed 42
-        args.split_csv = str(data_root / "splits" / "single_cell_split_rs42.csv")
-        print(f"[SC-v2] --split-csv not given, using {args.split_csv}")
-    out = Path(args.output_dir).expanduser().resolve()
-    phase0_ckpt = args.phase0_checkpoint
-    if phase0_ckpt is None:
-        run_single_cell_transfer(
-            output_dir=out, steps=("phase0",), seed=args.seed, device_name=args.device, train_phase0=True,
-            data_root=args.data_root, model_root=args.model_root, bulk_reference_csv=args.bulk_reference_csv,
-            transcript_order_csv=args.transcript_order_csv, sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv, cds_csv=args.cds_csv,
-            phase0_pause_csv=args.phase0_pause_csv, phase0_split_csv=args.split_csv,
-        )
-        phase0_ckpt = out / "phase0" / "phase0_bulk_self_learning_model.pth"
-    config = with_single_cell_input_paths(
-        SINGLE_CELL_TRANSFER_CONFIG, data_root=args.data_root, model_root=args.model_root, bulk_reference_csv=args.bulk_reference_csv,
-        sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv, cds_csv=args.cds_csv, phase1_pause_csv=args.phase1_pause_csv,
+    return run_scriboseq_v2_module(
+        output_dir=args.output_dir, seed=args.seed, device_name=args.device, data_root=args.data_root,
+        model_root=args.model_root, split_csv=args.split_csv, phase0_checkpoint=args.phase0_checkpoint,
+        phase2_seeds=[int(s) for s in args.phase2_seeds.split(",") if s.strip()],
+        n_neighbors=args.phase2_n_neighbors, n_pcs=args.phase2_n_pcs, graph_seed=args.graph_seed,
+        deviation_lambda=args.deviation_lambda, translatome_csv=args.translatome_csv, cds_features_csv=args.cds_features_csv,
+        centring=args.condition_centring, head_mode=args.head_mode, deviation_smoothing=args.deviation_smoothing,
+        base_features=args.base_features, bulk_reference_csv=args.bulk_reference_csv,
+        transcript_order_csv=args.transcript_order_csv, sequence_npy=args.sequence_npy, ppi_csv=args.ppi_csv,
+        cds_csv=args.cds_csv, phase0_pause_csv=args.phase0_pause_csv, phase1_pause_csv=args.phase1_pause_csv,
         expression_csv=args.expression_csv, metadata_csv=args.metadata_csv,
-    )
-    return run_single_cell_v2(
-        output_dir=out / "single_cell_v2", phase0_checkpoint=phase0_ckpt, split_csv=args.split_csv,
-        seeds=[int(s) for s in args.phase2_seeds.split(",") if s.strip()], config=config, device_name=args.device,
-        n_neighbors=args.phase2_n_neighbors, n_pcs=args.phase2_n_pcs, graph_seed=args.graph_seed, deviation_lambda=args.deviation_lambda,
-        translatome_csv=args.translatome_csv,
-        cds_features_csv=args.cds_features_csv or (data_root / "single_cell" / "gene_cds_features.csv"),
-        centring=args.condition_centring, head_mode=args.head_mode, deviation_smoothing=args.deviation_smoothing, base_features=args.base_features,
     )
 
 
@@ -417,6 +408,9 @@ def main() -> None:
         phase2_n_neighbors=args.phase2_n_neighbors,
         phase2_n_pcs=args.phase2_n_pcs,
         phase2_selection_metric=args.phase2_selection_metric,
+        legacy_split_seed=args.legacy_split_seed,
+        target_median_from_train=args.target_median_from_train,
+        allow_full_pickle=args.allow_full_pickle,
     )
     print(json.dumps(json_sanitize(summary), indent=2, ensure_ascii=False, allow_nan=False))
 

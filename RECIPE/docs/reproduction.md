@@ -35,7 +35,16 @@ python scripts/prepare_public_data.py \
   --manifest-json "${OUTPUT_ROOT}/data_preparation.json"
 ```
 
-For the Module C coexpression summary, build the mouse coexpression matrix. This creates a large CSV file under `${DATA_ROOT}/networks/`.
+`data/single_cell/expression_normalized.csv` is the input of the legacy single-cell model. It uses the original gene-specific
+normalisation of the first release, not CPM of `expression_raw.csv`, and cannot be regenerated from the raw counts, so no script
+overwrites it: `prepare_public_data.py --force-normalize`, `build_single_cell_inputs.py` and `build_all_data.py` write a CPM matrix
+to `data/single_cell/expression_cpm.csv` instead (an existing, different output is replaced only with `--overwrite`). The v2 model
+reads `expression_raw.csv`.
+
+For the Module C coexpression summary, build the mouse coexpression matrix. This creates a large CSV file under `${DATA_ROOT}/networks/`. The matrix correlates the Ribo-seq columns (`rNC*`, `rKD*`) of the
+reference table; the protein target columns (`NC*`, `KD*`) are no longer included (first-release behaviour:
+`build_coexpression.py --include-protein-columns`; any column list: `--expression-columns`). It is used only for the Module C
+coexpression summary.
 
 ```bash
 python scripts/prepare_public_data.py \
@@ -299,6 +308,11 @@ To retrain the phase2 checkpoint instead of loading the archived one, add
 `${MODEL_ROOT}/single_cell/seed7_phase1_pseudobulk_model.pth` checkpoint because
 phase2 starts from phase1-derived cell embeddings.
 
+Without split files, the legacy phase-1 and phase-2 gene splits are drawn with `--legacy-split-seed` (default 42, the split of
+the bundled checkpoints); `--seed` changes only the phase-0 split and training. These phase-1/phase-2 splits are independent of
+phase 0, so their `test_metrics` are not held-out estimates (see "One-Command Pipeline"). `--target-median-from-train` computes the
+target scaling median over training genes only (default: the bulk reference table, which includes test genes).
+
 ```bash
 python scripts/run_module_d.py \
   --assay scrnaseq \
@@ -312,6 +326,15 @@ python scripts/run_module_d.py \
 ```
 
 For the scRNA-seq option, set `SCRNASEQ_BUNDLE_DIR`, `SCRNASEQ_PPI_PATH`, `NANOSPINS_TRUTH_CSV`, and `NANOSPINS_MAPPING_XLSX` to the corresponding local inputs before running. The PPI path may be a numeric CSV or SciPy sparse NPZ matrix.
+
+Add `--scrnaseq-protein-split-csv protein_split.csv` (columns `protein_id`, `split` in train/val/test, one row per protein of the
+bundle order; `revision/code/scrna_split/make_protein_splits.py` writes such files) to give phase 0, phase 12 and phase 3 the same
+protein split, as in the Figure 6 d, e analysis. Phase 12 then trains on the training proteins only, and its val/test graphs hold
+the val/test proteins on the val/test cells, so every `test_metrics` is held out by protein. Without the file (the first-release
+behaviour, kept as default), each phase draws its own split and phase 12 splits only cells: its train, val and test graphs hold the
+same proteins with the same bulk labels, so the phase-12 `test_metrics` measure within-protein consistency, not prediction of
+held-out proteins, and the phase-3 test proteins were phase-12 targets. A warning is printed in that case. The phase scripts take
+the same file as `--protein-split-csv`.
 
 To reproduce the archived Module D scRNA-seq phase3 C10/SVEC plots, use the
 phase3 scatter preset with the archived phase23 output root. The following
@@ -357,17 +380,51 @@ python scripts/run_recipe.py \
   --single-cell-assay scriboseq \
   --bulk-unknown-split-csv "${DATA_ROOT}/splits/bulk_mouse_unknown_seed12.csv" \
   --bulk-known-split-csv "${DATA_ROOT}/splits/bulk_mouse_known_seed12.csv" \
-  --phase0-split-csv "${DATA_ROOT}/splits/single_cell_self_learning_seed12.csv" \
-  --phase1-split-csv "${DATA_ROOT}/splits/single_cell_module_a_seed42.csv" \
-  --phase2-split-csv "${DATA_ROOT}/splits/single_cell_graph_seed42.csv" \
+  --single-cell-split-csv "${DATA_ROOT}/splits/single_cell_split_rs42.csv" \
   --skip-candidate-inference \
-  --use-bundled-cell-embeddings \
   --output-root "${OUTPUT_ROOT}/all_modules"
 ```
 
-In this combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs listed above. Use the dedicated `run_module_d.py --assay scrnaseq` command above for the scRNA-seq workflow. When Module A and Module C are run together with `--bulk-train`, Module C uses `${OUTPUT_ROOT}/all_modules/module_a/model.pth`. Without `--bulk-train`, Module C falls back to the bundled known-protein bulk checkpoint.
+Module D of this command is the revised single-cell model v2, as `run_module_d.py` runs by default: one gene split
+(`--single-cell-split-csv`, default `single_cell_split_rs42.csv`) is used by every phase, so its test genes are never a training
+label. Phase 0 is trained on that split unless `--phase0-checkpoint` gives one trained on the same split; the v2 options
+`--phase2-seeds`, `--graph-seed`, `--deviation-lambda`, `--translatome-csv` and `--head-mode` are passed through (all other
+v2 options: `run_module_d.py`). Outputs are under `${OUTPUT_ROOT}/all_modules/module_d/single_cell_v2/`.
 
-Add `--bulk-train` to retrain Modules A and B, `--bulk-max-epochs`, `--bulk-patience`, and `--bulk-learning-rate` to change bulk training, and `--train-edge-classifier`, `--edge-max-epochs`, and `--edge-patience` to change Module C training. Module D branch-specific options are controlled through `run_module_d.py`.
+The first-release single-cell workflow is still available with `--scriboseq-model legacy`, to reproduce the original
+checkpoints:
+
+```bash
+python scripts/run_recipe.py \
+  --modules D \
+  --seed 12 \
+  --device auto \
+  --data-root "${DATA_ROOT}" \
+  --model-root "${MODEL_ROOT}" \
+  --single-cell-assay scriboseq \
+  --scriboseq-model legacy \
+  --phase0-split-csv "${DATA_ROOT}/splits/single_cell_self_learning_seed12.csv" \
+  --phase1-split-csv "${DATA_ROOT}/splits/single_cell_module_a_seed42.csv" \
+  --phase2-split-csv "${DATA_ROOT}/splits/single_cell_graph_seed42.csv" \
+  --use-bundled-cell-embeddings \
+  --output-root "${OUTPUT_ROOT}/module_d_legacy"
+```
+
+In the legacy workflow phases 0, 1 and 2 each use their own gene split (above: three different split files; without split
+files, phases 1 and 2 use `--legacy-split-seed`, default 42, whatever `--seed` is), and all three phases are supervised on the
+same bulk `NC3` target. Most phase-1 and phase-2 test genes were therefore training genes of an earlier phase, so the legacy
+phase-1/phase-2 `test_metrics` are **not held-out estimates**; use model v2 for held-out results. The legacy-only options
+(`--train-phase1`, `--train-phase2`, `--phase1-checkpoint`, `--phase2-checkpoint`, `--phase0/1/2-split-csv`,
+`--use-bundled-cell-embeddings`) are refused without `--scriboseq-model legacy`. When an upstream phase is retrained
+(`--train-phase0`/`--train-phase1`) but a later phase would still use a bundled checkpoint or the bundled cell embeddings, a
+warning is printed and listed under `phase_chain_warnings` in `single_cell_transfer_summary.json`; add the downstream
+`--train-phase*` flags (and drop `--use-bundled-cell-embeddings`) to propagate the retrained model.
+
+In the combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs listed above. With `--single-cell-assay scrnaseq`, Module D runs phase 0, phase 12 and phase 3 chained under `${OUTPUT_ROOT}/all_modules/module_d` from `--scrnaseq-bundle-dir`, `--scrnaseq-ppi-path`, `--nanospins-truth-csv`, `--nanospins-mapping-xlsx` and, for held-out results, `--scrnaseq-protein-split-csv` (as `run_module_d.py --assay scrnaseq`; `--rnaseq-phase*-args` replace the default arguments of one phase). When Module A and Module C are run together with `--bulk-train`, Module C uses `${OUTPUT_ROOT}/all_modules/module_a/model.pth`. Without `--bulk-train`, Module C falls back to the bundled known-protein bulk checkpoint.
+
+Add `--bulk-train` to retrain Modules A and B, `--bulk-max-epochs`, `--bulk-patience`, and `--bulk-learning-rate` to change bulk training, and `--train-edge-classifier`, `--edge-max-epochs`, and `--edge-patience` to change Module C training. Module D branch-specific options are controlled through `run_module_d.py`. `--bulk-target-median-from-train` computes the median of the target scaling log2(y / median + 1) over the training nodes only; by default (kept so the bundled checkpoints reproduce) it is the median over all rows of the reference table, which includes the test rows (a single scalar, so a minor leak). The same option is `--target-median-from-train` in `run_module_a.py`, `run_module_b.py` and, for the legacy single-cell workflow, `run_module_d.py`.
+
+Checkpoints are loaded as plain tensors (`weights_only=True`). A checkpoint that stores a whole pickled Python object (the first-release classifiers `ppi/human_edge_classifier_strictppi.pth` and `ppi/mouse_edge_classifier_firstrelease.pth`, `single_cell/bulk_self_learning_full.pth`, or scTranslator releases) is unpickled automatically only when it lies in the bundled models directory; any other such file needs `--allow-full-pickle` (`run_module_a/b/c/d.py`, `run_recipe.py`, `run_sctranslator_chunked_inference.py`), because unpickling can run arbitrary code.
 
 ## Fixed Split Files
 

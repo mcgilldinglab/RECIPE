@@ -15,6 +15,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from benchmark_utils import (  # noqa: E402
     build_aligned_targets,
     create_anndata,
+    gene_split_from_csv,
     read_expression_matrix,
     read_protein_map,
     split_cells_and_genes,
@@ -35,6 +36,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--protein-column", type=str, default="NC3")
     parser.add_argument("--cell-test-size", type=float, default=0.1)
     parser.add_argument("--gene-test-size", type=float, default=0.25)
+    parser.add_argument(
+        "--split-csv",
+        type=Path,
+        default=None,
+        help="RECIPE gene split CSV (columns transcript_id and/or node_index, split), e.g. "
+        "data/splits/single_cell_split_rs<seed>.csv: its train genes are exported for fine-tuning and its test genes as "
+        "held-out chunks (val genes are not used). Default: the benchmark_utils split (--seed, --gene-test-size).",
+    )
     parser.add_argument("--chunk-size", type=int, default=1000)
     parser.add_argument("--export-test-train-gene-chunks", action="store_true")
     parser.add_argument("--export-test-test-gene-chunks", action="store_true")
@@ -70,6 +79,14 @@ def main() -> None:
     test_cells = split["test_cells"]
     train_genes = split["train_genes"]
     test_genes = split["test_genes"]
+    gene_split_source = "benchmark_utils.split_cells_and_genes"
+    if args.split_csv is not None:
+        gene_split = gene_split_from_csv(args.split_csv, gene_ids)
+        train_genes, test_genes = gene_split["train"], gene_split["test"]
+        gene_split_source = str(args.split_csv.resolve())
+        no_target = int(np.sum(y[train_genes] == 0) + np.sum(y[test_genes] == 0))
+        if no_target:
+            print(f"warning: {no_target} train/test genes of {args.split_csv} have no bulk target (y == 0)")
 
     train_rna = matrix[np.ix_(train_cells, train_genes)]
     train_targets = np.tile(y[train_genes], (len(train_cells), 1))
@@ -116,6 +133,7 @@ def main() -> None:
         "test_cell_count": int(len(test_cells)),
         "train_gene_count": int(len(train_genes)),
         "test_gene_count": int(len(test_genes)),
+        "gene_split": gene_split_source,
         "output_dir": str(args.output_dir),
     }
     write_json(args.output_dir / "prepare_single_cell_sctranslator_data_summary.json", summary)

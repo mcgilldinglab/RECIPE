@@ -97,8 +97,10 @@ def build_data_aliases(output_manifest_json: str | Path | None = None) -> dict[s
     return summary
 
 
-def detect_expression_columns(reference_df: pd.DataFrame) -> list[str]:
-    pattern = re.compile(r"^(?:r)?(?:NC|KD)\d+$")
+def detect_expression_columns(reference_df: pd.DataFrame, include_protein_columns: bool = False) -> list[str]:
+    """Ribo-seq expression columns (``rNC*``, ``rKD*``). The protein target columns (``NC*``, ``KD*`` without the ``r``
+    prefix) are included only with ``include_protein_columns=True`` (first-release behaviour)."""
+    pattern = re.compile(r"^(?:r)?(?:NC|KD)\d+$" if include_protein_columns else r"^r(?:NC|KD)\d+$")
     return [column for column in reference_df.columns if pattern.match(str(column))]
 
 
@@ -106,9 +108,17 @@ def build_coexpression_matrix(
     reference_csv: str | Path,
     output_csv: str | Path,
     expression_columns: Iterable[str] | None = None,
+    include_protein_columns: bool = False,
 ) -> dict[str, Any]:
+    """Gene-by-gene Pearson correlation across the expression columns of the reference table (used only for the
+    coexpression summaries of Module C). By default only the Ribo-seq columns (``rNC*``/``rKD*``) are used, so the
+    protein targets do not enter; ``expression_columns`` overrides the selection."""
     reference_df = pd.read_csv(reference_csv)
-    selected_columns = list(expression_columns) if expression_columns is not None else detect_expression_columns(reference_df)
+    selected_columns = (
+        list(expression_columns)
+        if expression_columns is not None
+        else detect_expression_columns(reference_df, include_protein_columns=include_protein_columns)
+    )
     if not selected_columns:
         raise ValueError("No expression columns were detected for coexpression construction.")
 
@@ -154,13 +164,41 @@ def build_bulk_feature_table(
     }
 
 
+BUNDLED_NORMALIZED_EXPRESSION = "single_cell/expression_normalized.csv"
+DEFAULT_CPM_EXPRESSION = "single_cell/expression_cpm.csv"
+
+
+def _protected_expression_paths() -> set[Path]:
+    from .assets import REPO_ROOT
+
+    return {
+        (DATA_ROOT / BUNDLED_NORMALIZED_EXPRESSION).resolve(),
+        (REPO_ROOT / "data" / BUNDLED_NORMALIZED_EXPRESSION).resolve(),
+    }
+
+
 def normalize_gene_by_cell_matrix(
     expression_csv: str | Path,
     output_csv: str | Path,
     target_sum: float = 1e6,
     gene_id_col: str | None = None,
     log1p: bool = False,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
+    """Library-size (CPM) normalisation of a genes x cells count matrix.
+
+    This is NOT the normalisation of the bundled ``data/single_cell/expression_normalized.csv`` (gene-specific scaling
+    from the first release, the input the legacy single-cell model was trained on), so the bundled file is never
+    overwritten: write to another path (default of the build scripts: ``single_cell/expression_cpm.csv``). An existing
+    output with different content is replaced only when ``overwrite`` is True; identical content is left as is.
+    """
+    output_csv = Path(output_csv)
+    if output_csv.resolve() in _protected_expression_paths():
+        raise ValueError(
+            f"Refusing to write CPM values to {output_csv}: the bundled expression_normalized.csv uses the original "
+            "(gene-specific) normalisation that the legacy single-cell model expects. Choose another output path, "
+            f"for example {DATA_ROOT / DEFAULT_CPM_EXPRESSION}."
+        )
     expression_df = pd.read_csv(expression_csv)
     gene_column = gene_id_col or expression_df.columns[0]
     value_df = expression_df.drop(columns=[gene_column]).astype(np.float32)
@@ -171,10 +209,24 @@ def normalize_gene_by_cell_matrix(
         normalized = np.log1p(normalized)
 
     normalized_df = pd.concat([expression_df[[gene_column]].copy(), normalized], axis=1)
-    output_csv = Path(output_csv)
-    ensure_parent_dir(output_csv)
-    normalized_df.to_csv(output_csv, index=False)
+    text = normalized_df.to_csv(index=False)
+    status = "written"
+    if output_csv.exists():
+        if output_csv.read_text(encoding="utf-8") == text:
+            status = "unchanged"
+        elif not overwrite:
+            raise FileExistsError(
+                f"{output_csv} exists and differs from the regenerated matrix; pass overwrite=True (--overwrite) to "
+                "replace it."
+            )
+        else:
+            status = "overwritten"
+    if status != "unchanged":
+        ensure_parent_dir(output_csv)
+        output_csv.write_text(text, encoding="utf-8")
     return {
+        "status": status,
+        "normalization": "log1p(CPM)" if log1p else "CPM",
         "target_sum": float(target_sum),
         "log1p": bool(log1p),
         "shape": [int(normalized_df.shape[0]), int(normalized_df.shape[1])],

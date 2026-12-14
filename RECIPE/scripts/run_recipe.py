@@ -53,7 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--single-cell-assay",
         choices=("scriboseq", "scrnaseq"),
         default="scriboseq",
-        help="Module D input assay. scriboseq uses phase0/phase1/phase2; scrnaseq uses phase0/phase12/phase3.",
+        help="Module D input assay. scriboseq: model v2 (default) or --scriboseq-model legacy (phase0/phase1/phase2); "
+        "scrnaseq: phase0/phase12/phase3.",
     )
     parser.add_argument("--phase1-checkpoint", default=None)
     parser.add_argument("--phase2-checkpoint", default=None)
@@ -75,9 +76,55 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("train_loss", "train_r2", "val_loss", "val_r2"),
         default="val_r2",
     )
-    parser.add_argument("--rnaseq-phase0-args", default="", help="Shell-style args forwarded to scRNA-seq phase0.")
-    parser.add_argument("--rnaseq-phase12-args", default="", help="Shell-style args forwarded to scRNA-seq phase12.")
-    parser.add_argument("--rnaseq-phase3-args", default="", help="Shell-style args forwarded to scRNA-seq phase3.")
+    parser.add_argument(
+        "--bulk-target-median-from-train",
+        action="store_true",
+        help="Modules A/B: compute the median of the target scaling over training nodes only (default: all rows of the "
+        "reference table, which include test rows; a minor leak kept as default so the bundled checkpoints reproduce).",
+    )
+    parser.add_argument(
+        "--allow-full-pickle",
+        action="store_true",
+        help="Allow unpickling checkpoints outside the bundled models directory that store a whole Python object "
+        "(can run arbitrary code; trusted files only).",
+    )
+    sc = parser.add_argument_group("Module D, scRibo-seq")
+    sc.add_argument(
+        "--scriboseq-model",
+        choices=("v2", "legacy"),
+        default="v2",
+        help="v2 (default, as run_module_d.py): revised single-cell model with one gene split for every phase. legacy: "
+        "first-release phase 0/1/2 workflow, kept to reproduce the original checkpoints; its phase-1/phase-2 test "
+        "metrics are not held-out estimates. --train-phase1/2, --phase1/2-checkpoint, --phase0/1/2-split-csv and "
+        "--use-bundled-cell-embeddings apply to legacy only.",
+    )
+    sc.add_argument("--single-cell-split-csv", default=None,
+                    help="v2: gene split CSV used by every phase (default data/splits/single_cell_split_rs42.csv).")
+    sc.add_argument("--phase0-checkpoint", default=None, help="v2: phase-0 checkpoint trained on the same split (trained if omitted).")
+    sc.add_argument("--phase2-seeds", default="15", help="v2: comma-separated phase-2 seeds.")
+    sc.add_argument("--graph-seed", type=int, default=42, help="v2: random state of the PCA of the cell graph.")
+    sc.add_argument("--deviation-lambda", type=float, default=1.0, help="v2: weight of the Ribo-seq deviation term.")
+    sc.add_argument("--translatome-csv", default=None, help="v2: processed translatome; enables the condition module.")
+    sc.add_argument("--head-mode", choices=("gene", "cell"), default="gene", help="v2: phase-2 head mode (see run_module_d.py).")
+    sc.add_argument(
+        "--legacy-split-seed",
+        type=int,
+        default=42,
+        help="legacy: random state of the phase-1/phase-2 gene splits without split CSVs (default 42, as the bundled checkpoints).",
+    )
+    rna = parser.add_argument_group("Module D, scRNA-seq (phase 0 -> phase 12 -> phase 3, chained under <output-root>/module_d)")
+    rna.add_argument("--scrnaseq-bundle-dir", default=None, help="Prepared scRNA-seq bundle directory.")
+    rna.add_argument("--scrnaseq-ppi-path", default=None, help="Numeric PPI matrix (CSV or SciPy sparse NPZ).")
+    rna.add_argument("--nanospins-truth-csv", default=None, help="Matched nanoSPINS protein measurements.")
+    rna.add_argument("--nanospins-mapping-xlsx", default=None, help="nanoSPINS cell-to-sample mapping workbook.")
+    rna.add_argument(
+        "--scrnaseq-protein-split-csv",
+        default=None,
+        help="One protein split (protein_id, split) for phases 0, 12 and 3; without it the phase-12 test metrics are not held-out.",
+    )
+    rna.add_argument("--rnaseq-phase0-args", default="", help="Shell-style args replacing the default scRNA-seq phase0 args.")
+    rna.add_argument("--rnaseq-phase12-args", default="", help="Shell-style args replacing the default scRNA-seq phase12 args.")
+    rna.add_argument("--rnaseq-phase3-args", default="", help="Shell-style args replacing the default scRNA-seq phase3 args.")
     return parser
 
 
@@ -127,6 +174,22 @@ def main() -> None:
         rnaseq_phase0_args=shlex.split(args.rnaseq_phase0_args),
         rnaseq_phase12_args=shlex.split(args.rnaseq_phase12_args),
         rnaseq_phase3_args=shlex.split(args.rnaseq_phase3_args),
+        scriboseq_model=args.scriboseq_model,
+        single_cell_split_csv=args.single_cell_split_csv,
+        phase0_checkpoint=args.phase0_checkpoint,
+        phase2_seeds=[int(s) for s in args.phase2_seeds.split(",") if s.strip()],
+        graph_seed=args.graph_seed,
+        deviation_lambda=args.deviation_lambda,
+        translatome_csv=args.translatome_csv,
+        head_mode=args.head_mode,
+        legacy_split_seed=args.legacy_split_seed,
+        bulk_target_median_from_train=args.bulk_target_median_from_train,
+        allow_full_pickle=args.allow_full_pickle,
+        scrnaseq_bundle_dir=args.scrnaseq_bundle_dir,
+        scrnaseq_ppi_path=args.scrnaseq_ppi_path,
+        nanospins_truth_csv=args.nanospins_truth_csv,
+        nanospins_mapping_xlsx=args.nanospins_mapping_xlsx,
+        scrnaseq_protein_split_csv=args.scrnaseq_protein_split_csv,
     )
     print(json.dumps(json_sanitize(summary), indent=2, ensure_ascii=False, allow_nan=False))
 

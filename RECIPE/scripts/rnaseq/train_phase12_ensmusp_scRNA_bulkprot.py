@@ -7,6 +7,8 @@ import importlib.util
 import json
 import os
 import random
+import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +47,29 @@ def set_seed(seed: int = 0) -> None:
     torch.backends.cudnn.enabled = False
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
+
+
+def load_protein_split(path, order_ids) -> np.ndarray:
+    """Shared protein split (CSV with columns protein_id, split in train/val/test[/unused]): one split for phase 0,
+    phase 12, phase 3 and both conditions, so the test proteins are never a training target in any phase."""
+    df = pd.read_csv(path)
+    for column in ("protein_id", "split"):
+        if column not in df.columns:
+            raise ValueError(f"Protein split CSV {path} must have a '{column}' column.")
+    ids = df["protein_id"].astype(str)
+    if ids.duplicated().any():
+        raise ValueError(f"Protein split CSV {path} lists {int(ids.duplicated().sum())} protein_id value(s) more than once.")
+    lab = pd.Series(df["split"].astype(str).str.lower().to_numpy(), index=ids).reindex(pd.Index(order_ids).astype(str))
+    if lab.isna().any():
+        raise ValueError(f"{int(lab.isna().sum())} proteins of the bundle order are missing from {path}")
+    return lab.to_numpy()
+
+
+NO_PROTEIN_SPLIT_WARNING = (
+    "WARNING: no --protein-split-csv given; this phase draws its own split, so phase-0, phase-12 and phase-3 splits "
+    "differ and test metrics after phase 0 are not held-out estimates (phase 12 splits only cells: its train, val and "
+    "test graphs hold the same proteins with the same bulk labels). Pass one protein split CSV to every phase."
+)
 
 
 def resolve_device(device_name: str) -> torch.device:
@@ -118,6 +143,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--train-frac", type=float, default=0.70)
     parser.add_argument("--val-frac", type=float, default=0.15)
     parser.add_argument("--bulk-target-transform", choices=["none", "log2_median_nonzero"], default="none")
+    parser.add_argument(
+        "--protein-split-csv",
+        default=None,
+        help="Shared protein split (protein_id,split), the same file as in phase 0 and phase 3. With it, train / val / "
+        "test graphs hold only train / val / test proteins (on the train / val / test cells), so test_metrics are "
+        "held out by protein and by cell. Without it, only cells are split and every supervised protein is trained.",
+    )
     return parser.parse_args()
 
 
@@ -125,6 +157,22 @@ def read_ordered_frame(path: Path, order_ids: pd.Index) -> pd.DataFrame:
     df = pd.read_csv(path)
     df["protein_id"] = df["protein_id"].astype(str)
     return df.drop_duplicates("protein_id").set_index("protein_id").reindex(order_ids).reset_index()
+
+
+def fill_missing_expression(expr_gene_by_cell: np.ndarray, label: str) -> np.ndarray:
+    """NaN expression (proteins missing from the matrix, or NaN entries) would propagate through the SAGEConv sum to
+    every PPI neighbour; report the counts and set them to 0 (a zero-filled matrix is expected)."""
+    nan_mask = ~np.isfinite(expr_gene_by_cell)
+    if nan_mask.any():
+        missing_rows = int(nan_mask.all(axis=1).sum())
+        warnings.warn(
+            f"{label}: {int(nan_mask.sum())} non-finite expression values ({missing_rows} proteins of the bundle order "
+            "absent from the matrix); set to 0.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        expr_gene_by_cell = np.where(nan_mask, 0.0, expr_gene_by_cell).astype(np.float32)
+    return expr_gene_by_cell
 
 
 def normalize_total_rows(matrix: np.ndarray, target_sum: float) -> np.ndarray:
@@ -338,6 +386,7 @@ def main() -> None:
         raise ValueError("Some scRNA cells are missing metadata after alignment.")
 
     expr_gene_by_cell = sc_rna_all.drop(columns=["protein_id"]).to_numpy(dtype=np.float32)
+    expr_gene_by_cell = fill_missing_expression(expr_gene_by_cell, "scRNA_qc_cells_by_ENSMUSP_all")
     expr_cell_by_gene_raw = expr_gene_by_cell.T.copy()
     cell_type = meta_all["predicted_cell_type"].astype(str).to_numpy()
     cell_scale = np.where(cell_type == "SVEC", svec_scale, c10_scale).astype(np.float32)
@@ -431,9 +480,19 @@ def main() -> None:
     if supervised_union.size < 20:
         raise ValueError(f"Too few supervised proteins: {supervised_union.size}")
 
+    if args.protein_split_csv:
+        protein_split = load_protein_split(args.protein_split_csv, order_ids)
+        genes_by_split = {name: supervised_union[protein_split[supervised_union] == name] for name in ("train", "val", "test")}
+        split_axis = "proteins_and_cells"
+    else:
+        print(NO_PROTEIN_SPLIT_WARNING, file=sys.stderr, flush=True)
+        protein_split = None
+        genes_by_split = {name: supervised_union for name in ("train", "val", "test")}
+        split_axis = "cells"
+
     def build_graphs(split_name: str) -> list[Data]:
         graphs: list[Data] = []
-        for gene_idx in supervised_union.tolist():
+        for gene_idx in genes_by_split[split_name].tolist():
             if args.condition in {"both", "C10"} and np.isfinite(bulk_c10[gene_idx]):
                 full_idx = full_idx_by_condition_split[("C10", split_name)]
                 y = np.full(full_idx.shape[0], bulk_c10[gene_idx], dtype=np.float32)
@@ -556,6 +615,7 @@ def main() -> None:
             "bulk_mean_C10": bulk_c10,
             "bulk_mean_SVEC": bulk_svec,
             "is_supervised": np.isin(np.arange(len(order_ids)), supervised_union).astype(np.int8),
+            "protein_split": protein_split if protein_split is not None else "all_supervised",
         }
     )
     target_df.to_csv(phase2_dir / "phase2_supervision_targets.csv", index=False)
@@ -618,7 +678,15 @@ def main() -> None:
         "condition": str(args.condition),
         "device": str(device),
         "seed": int(args.seed),
-        "split_axis": "cells",
+        "split_axis": split_axis,
+        "protein_split_csv": str(Path(args.protein_split_csv).resolve()) if args.protein_split_csv else None,
+        "test_metrics_note": (
+            "held out by protein (shared split) and by cell"
+            if protein_split is not None
+            else "cells only: train/val/test graphs hold the same proteins with the same bulk labels, so test_metrics "
+            "measure within-protein consistency across cells, not prediction of held-out proteins"
+        ),
+        "supervised_protein_counts": {name: int(len(idx)) for name, idx in genes_by_split.items()},
         "supervision_source": "bulk protein duplicated to each cell in split graph",
         "cell_count_total": int(len(cell_names)),
         "cell_count_c10": int(len(c10_cell_idx)),

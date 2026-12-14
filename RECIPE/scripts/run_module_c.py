@@ -101,6 +101,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Remove input interactions with symmetric score below this value (revised manuscript: 0.2).",
     )
     parser.add_argument("--export-score-matrix", action="store_true")
+    parser.add_argument(
+        "--allow-full-pickle",
+        action="store_true",
+        help="Allow unpickling a checkpoint outside the bundled models directory that stores a whole Python object "
+        "(weights_only=False can run arbitrary code; use only for trusted files).",
+    )
     return parser
 
 
@@ -124,6 +130,7 @@ def main() -> None:
         pair_encoding=args.pair_encoding,
         train_edge_classifier=args.train_edge_classifier,
         edge_checkpoint_path=args.edge_checkpoint_path,
+        allow_full_pickle=args.allow_full_pickle,
         candidate_edge_csv=args.candidate_edge_csv,
         skip_candidate_inference=args.skip_candidate_inference,
         add_threshold=args.add_threshold,

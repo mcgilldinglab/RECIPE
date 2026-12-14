@@ -45,3 +45,10 @@ Bundled checkpoints:
 - `single_cell/seed7_npcs20_k7_phase2_rsc_model.pth`: archived phase2 `RSCHead` checkpoint from the scRibo-seq Module D `seed7_npcs20_k7_all_labeled` run.
 
 Modules A and B use the bulk checkpoints unless `--train` is passed or a different `--checkpoint-path` is provided. Module C uses the bundled PPI edge-classifier checkpoint unless `--train-edge-classifier` is passed; use `--edge-checkpoint-path` to override it. Module D `--assay scriboseq` uses the phase0, phase1, and phase2 single-cell checkpoints by default unless the matching `--train-phase*` flag is passed. Module D `--assay scrnaseq` writes its phase3 checkpoint as `phase3/models/phase3_nanospins_best.pth` under the requested output root.
+
+All checkpoints are loaded with `torch.load(weights_only=True)` first. Three bundled files store whole pickled Python objects
+rather than plain tensors (`ppi/human_edge_classifier_strictppi.pth`, `ppi/mouse_edge_classifier_firstrelease.pth`,
+`single_cell/bulk_self_learning_full.pth`); they are unpickled (with a warning) only because they lie inside this directory (or the
+configured `RECIPE_MODEL_ROOT`). Any other checkpoint that needs full unpickling, for example a copy of these files elsewhere, is
+refused unless `--allow-full-pickle` (Python: `allow_full_pickle=True`) is given, because unpickling can run arbitrary code. All
+other bundled checkpoints are plain tensors.

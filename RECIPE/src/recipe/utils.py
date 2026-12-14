@@ -107,12 +107,53 @@ def save_json(path: Union[str, Path], payload: dict[str, Any]) -> None:
         json.dump(json_sanitize(payload), handle, indent=2, ensure_ascii=False, allow_nan=False)
 
 
-def load_torch_checkpoint(path: Union[str, Path], map_location: Any = "cpu") -> Any:
-    """Load tensors only (``weights_only=True``); fall back to unpickling a full object only for trusted
-    checkpoints that store a whole model, with a warning."""
+def bundled_model_roots() -> list[Path]:
+    """Directories whose checkpoints ship with RECIPE (the package ``models/`` folder and the configured model root)."""
+    from .assets import MODEL_ROOT, REPO_ROOT
+
+    roots = []
+    for root in (REPO_ROOT / "models", MODEL_ROOT):
+        resolved = Path(root).expanduser().resolve()
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def is_bundled_checkpoint(path: Union[str, Path]) -> bool:
+    """True when ``path`` lies inside one of :func:`bundled_model_roots`."""
+    resolved = Path(path).expanduser().resolve()
+    for root in bundled_model_roots():
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def full_pickle_allowed(path: Union[str, Path], allow_full_pickle: bool = False) -> bool:
+    """Full unpickling (``weights_only=False``) can run arbitrary code. It is allowed for the checkpoints bundled with
+    RECIPE, and for any other file only when the caller opts in (``allow_full_pickle=True`` / ``--allow-full-pickle``)."""
+    return bool(allow_full_pickle) or is_bundled_checkpoint(path)
+
+
+def full_pickle_refused_message(path: Union[str, Path]) -> str:
+    return (
+        f"{path} is not a plain tensor checkpoint (loading it with weights_only=True failed); it stores a pickled Python "
+        "object, and unpickling can run arbitrary code. Only files inside the bundled models directory are unpickled "
+        "automatically. If you trust this file, pass allow_full_pickle=True (command line: --allow-full-pickle)."
+    )
+
+
+def load_torch_checkpoint(path: Union[str, Path], map_location: Any = "cpu", allow_full_pickle: bool = False) -> Any:
+    """Load tensors only (``weights_only=True``). A checkpoint that stores a whole pickled object is unpickled
+    (``weights_only=False``, with a warning) only when it is bundled with RECIPE or ``allow_full_pickle`` is True;
+    otherwise a ``pickle.UnpicklingError`` explains how to opt in."""
     try:
         return torch.load(path, map_location=map_location, weights_only=True)
-    except (pickle.UnpicklingError, RuntimeError, AttributeError):
+    except (pickle.UnpicklingError, RuntimeError, AttributeError) as error:
+        if not full_pickle_allowed(path, allow_full_pickle):
+            raise pickle.UnpicklingError(full_pickle_refused_message(path)) from error
         warnings.warn(
             f"{path} is not a plain state dict; unpickling it as a full model object. Only load trusted files.",
             RuntimeWarning,

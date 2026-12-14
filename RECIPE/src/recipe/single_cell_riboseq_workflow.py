@@ -25,7 +25,12 @@ from .bulk_data import (
     load_ppi_graph,
     merge_single_pause_file,
 )
-from .bulk_regression import build_bulk_graph_from_dataframe, predict_bulk_outputs, train_single_graph_bulk
+from .bulk_regression import (
+    build_bulk_graph_from_dataframe,
+    predict_bulk_outputs,
+    rescale_target_with_train_median,
+    train_single_graph_bulk,
+)
 from .bulk_regression import BulkConditionSpec
 from .config import SINGLE_CELL_TRANSFER_CONFIG, SingleCellTransferConfig, with_single_cell_input_paths
 from .models import RBULK, RSCHead
@@ -39,8 +44,14 @@ from .single_cell import (
 from .utils import load_torch_checkpoint, remap_legacy_rbulk_state_dict, resolve_device, safe_r2, save_json, set_seed
 
 
-def _load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torch.device) -> torch.nn.Module:
-    payload = load_torch_checkpoint(checkpoint_path, map_location=device)
+# Default random state of the first-release phase-1 and phase-2 gene splits (bundled checkpoints were trained with it).
+LEGACY_SPLIT_SEED = 42
+
+
+def _load_model_state(
+    model: torch.nn.Module, checkpoint_path: Path, device: torch.device, allow_full_pickle: bool = False
+) -> torch.nn.Module:
+    payload = load_torch_checkpoint(checkpoint_path, map_location=device, allow_full_pickle=allow_full_pickle)
     if isinstance(payload, dict) and "state_dict" in payload:
         payload = payload["state_dict"]
     if hasattr(payload, "state_dict"):
@@ -123,7 +134,8 @@ def _build_notebook_phase0_data(
     set2 = set(merged_df3["transcript_id"].astype(str))
     intersection = set1 & set2
     id_to_idx = {tid: idx for idx, tid in enumerate(merged_df2["Unnamed: 0"].astype(str))}
-    labeled_idx = np.asarray([id_to_idx[tid] for tid in intersection], dtype=np.int64)
+    # sorted(): iterating a set of strings depends on PYTHONHASHSEED, so the split would change between interpreter runs
+    labeled_idx = np.asarray([id_to_idx[tid] for tid in sorted(intersection)], dtype=np.int64)
 
     train_idx, temp_idx = train_test_split(labeled_idx, test_size=0.25, random_state=seed)
     test_idx, val_idx = train_test_split(temp_idx, test_size=0.5, random_state=seed)
@@ -341,13 +353,15 @@ def _run_notebook_self_learning(
     }
 
 
-def _notebook_style_phase1_masks(target_values: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _notebook_style_phase1_masks(
+    target_values: np.ndarray, split_seed: int = LEGACY_SPLIT_SEED
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     raw_target = torch.tensor(np.asarray(target_values), dtype=torch.float32).view(-1)
     valid_mask = (~torch.isnan(raw_target)) & (raw_target != 0)
     valid_indices = valid_mask.nonzero(as_tuple=True)[0].cpu().numpy()
 
-    train_val_idx, test_idx = train_test_split(valid_indices, test_size=0.2, random_state=42)
-    train_idx, val_idx = train_test_split(train_val_idx, test_size=0.25, random_state=42)
+    train_val_idx, test_idx = train_test_split(valid_indices, test_size=0.2, random_state=split_seed)
+    train_idx, val_idx = train_test_split(train_val_idx, test_size=0.25, random_state=split_seed)
 
     train_mask = torch.zeros(raw_target.numel(), dtype=torch.bool)
     val_mask = torch.zeros(raw_target.numel(), dtype=torch.bool)
@@ -358,7 +372,9 @@ def _notebook_style_phase1_masks(target_values: np.ndarray) -> tuple[torch.Tenso
     return train_mask, val_mask, test_mask
 
 
-def _build_notebook_phase1_data(config: SingleCellTransferConfig) -> tuple[Data, dict[str, Any], int, pd.DataFrame]:
+def _build_notebook_phase1_data(
+    config: SingleCellTransferConfig, split_seed: int = LEGACY_SPLIT_SEED
+) -> tuple[Data, dict[str, Any], int, pd.DataFrame]:
     raw_expression_csv = config.expression_csv
     raw_meta_csv = config.metadata_csv
     raw_pause_base_csv = config.pause_matrix_csv
@@ -429,7 +445,9 @@ def _build_notebook_phase1_data(config: SingleCellTransferConfig) -> tuple[Data,
         reference_df=phase1_reference_df,
         add_loops=True,
     )
-    train_mask, val_mask, test_mask = _notebook_style_phase1_masks(ordered_df[config.phase0_target_col].to_numpy())
+    train_mask, val_mask, test_mask = _notebook_style_phase1_masks(
+        ordered_df[config.phase0_target_col].to_numpy(), split_seed=split_seed
+    )
     data.train_mask = train_mask
     data.val_mask = val_mask
     data.test_mask = test_mask
@@ -445,7 +463,14 @@ def _valid_gene_splits(label_values: np.ndarray, seed: int) -> tuple[np.ndarray,
     return np.asarray(train_ids), np.asarray(val_ids), np.asarray(test_ids)
 
 
-def _split_arrays_from_csv(split_csv: str | Path, node_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _split_arrays_from_csv(
+    split_csv: str | Path,
+    node_count: int,
+    transcript_ids: list[str] | np.ndarray | pd.Series | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Read a gene split CSV (``split`` column; optional ``node_index`` and ``transcript_id``). Checks: one row per
+    node, node_index in range and not duplicated, ``transcript_id`` (version suffix ignored) equal to
+    ``transcript_ids[node_index]`` when both are available, and non-empty train / val / test sets."""
     split_df = pd.read_csv(split_csv)
     if "split" not in split_df.columns:
         raise ValueError(f"Split CSV must include a 'split' column: {split_csv}")
@@ -461,19 +486,44 @@ def _split_arrays_from_csv(split_csv: str | Path, node_count: int) -> tuple[np.n
         )
     if node_indices.min(initial=0) < 0 or node_indices.max(initial=-1) >= node_count:
         raise ValueError(f"Split CSV has node_index values outside 0..{node_count - 1}: {split_csv}")
+    unique_nodes, node_counts = np.unique(node_indices, return_counts=True)
+    if unique_nodes.size != node_indices.size:
+        duplicated = unique_nodes[node_counts > 1]
+        raise ValueError(
+            f"Split CSV {split_csv} has {duplicated.size} duplicated node_index value(s) (first: {int(duplicated[0])})."
+        )
+
+    if transcript_ids is not None and "transcript_id" in split_df.columns:
+        expected = strip_version(pd.Series(np.asarray(transcript_ids, dtype=object)[node_indices])).to_numpy()
+        observed = strip_version(split_df["transcript_id"]).to_numpy()
+        mismatch = np.flatnonzero(expected != observed)
+        if mismatch.size:
+            first = int(mismatch[0])
+            raise ValueError(
+                f"Split CSV {split_csv} does not match the transcript order of the input: {mismatch.size} row(s) differ "
+                f"(first: row {first}, split {observed[first]!r} vs input {expected[first]!r})."
+            )
 
     split_labels = split_df["split"].astype(str).str.lower().to_numpy()
     assigned_mask = np.isin(split_labels, ["train", "val", "test"])
+    parts = {label: node_indices[split_labels == label] for label in ("train", "val", "test")}
+    empty = [label for label, idx in parts.items() if idx.size == 0]
+    if empty:
+        raise ValueError(f"Split CSV {split_csv} has no {'/'.join(empty)} genes.")
     return (
-        node_indices[split_labels == "train"],
-        node_indices[split_labels == "val"],
-        node_indices[split_labels == "test"],
+        parts["train"],
+        parts["val"],
+        parts["test"],
         node_indices[~assigned_mask],
     )
 
 
-def _split_masks_from_csv(split_csv: str | Path, node_count: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    train_idx, val_idx, test_idx, _ = _split_arrays_from_csv(split_csv, node_count=node_count)
+def _split_masks_from_csv(
+    split_csv: str | Path,
+    node_count: int,
+    transcript_ids: list[str] | np.ndarray | pd.Series | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    train_idx, val_idx, test_idx, _ = _split_arrays_from_csv(split_csv, node_count=node_count, transcript_ids=transcript_ids)
     train_mask = torch.zeros(node_count, dtype=torch.bool)
     val_mask = torch.zeros(node_count, dtype=torch.bool)
     test_mask = torch.zeros(node_count, dtype=torch.bool)
@@ -818,6 +868,8 @@ def run_single_cell_phase0(
     notebook_exact_training: bool = False,
     config: SingleCellTransferConfig | None = None,
     split_csv: str | Path | None = None,
+    target_median_from_train: bool = False,
+    allow_full_pickle: bool = False,
 ) -> dict[str, Any]:
     config = config or SINGLE_CELL_TRANSFER_CONFIG
     set_seed(seed)
@@ -829,7 +881,9 @@ def run_single_cell_phase0(
     if notebook_style_data:
         data, scaling_summary, ordered_df, reference_df, train_idx, val_idx, test_idx, pool_idx = _build_notebook_phase0_data(seed, config)
         if split_csv:
-            train_idx, val_idx, test_idx, pool_idx = _split_arrays_from_csv(split_csv, node_count=int(data.num_nodes))
+            train_idx, val_idx, test_idx, pool_idx = _split_arrays_from_csv(
+                split_csv, node_count=int(data.num_nodes), transcript_ids=ordered_df["Unnamed: 0"].astype(str).to_numpy()
+            )
     else:
         ordered_df = _phase0_ordered_table(config)
         reference_df = load_bulk_reference_table(config.bulk_reference_csv)
@@ -852,10 +906,20 @@ def run_single_cell_phase0(
 
         target_values = ordered_df[config.phase0_target_col].to_numpy(dtype=np.float32)
         if split_csv:
-            train_idx, val_idx, test_idx, pool_idx = _split_arrays_from_csv(split_csv, node_count=int(data.num_nodes))
+            train_idx, val_idx, test_idx, pool_idx = _split_arrays_from_csv(
+                split_csv,
+                node_count=int(data.num_nodes),
+                transcript_ids=ordered_df["ordered_transcript_id"].astype(str).to_numpy(),
+            )
         else:
             train_idx, val_idx, test_idx = _valid_gene_splits(target_values, seed=seed)
             pool_idx = np.where(np.isclose(target_values, 0.0))[0]
+
+    if target_median_from_train:  # L3 opt-in: scaling median of the target over training genes only
+        data.y, y_scaling = rescale_target_with_train_median(
+            ordered_df[config.phase0_target_col].to_numpy(dtype=np.float64), train_idx
+        )
+        scaling_summary = {**scaling_summary, "y": y_scaling}
 
     model = RBULK(sequence_dim=int(data.seq.shape[1])).to(device)
     data = data.to(device)
@@ -869,7 +933,9 @@ def run_single_cell_phase0(
     if train or checkpoint is None or not checkpoint.exists():
         print("[Phase0] training bulk self-learning model")
         if (not notebook_style_data) and warm_start and config.phase0_init_checkpoint and config.phase0_init_checkpoint.exists():
-            model = _load_model_state(model, config.phase0_init_checkpoint, device=device)
+            model = _load_model_state(
+                model, config.phase0_init_checkpoint, device=device, allow_full_pickle=allow_full_pickle
+            )
             checkpoint_load_report = getattr(model, "_recipe_load_report", None)
 
         if notebook_style_data:
@@ -929,7 +995,7 @@ def run_single_cell_phase0(
         final_target = working_target.detach().cpu().numpy()
     else:
         print(f"[Phase0] loading checkpoint: {checkpoint}")
-        model = _load_model_state(model, checkpoint, device=device)
+        model = _load_model_state(model, checkpoint, device=device, allow_full_pickle=allow_full_pickle)
         checkpoint_load_report = getattr(model, "_recipe_load_report", None)
         training_summary = {"loaded_checkpoint": str(checkpoint)}
         final_target = data.y.view(-1).detach().cpu().numpy()
@@ -1020,6 +1086,7 @@ def run_single_cell_phase0(
             "pause_matrix_csv": str(config.pause_matrix_csv),
             "split_csv": str(Path(split_csv).expanduser().resolve()) if split_csv else None,
         },
+        "target_median_from_train": bool(target_median_from_train),
         "outputs": outputs,
     }
     save_json(output_dir / "phase0_summary.json", summary)
@@ -1039,22 +1106,38 @@ def run_single_cell_phase1(
     rich_fraction_label: str = "Rich",
     config: SingleCellTransferConfig | None = None,
     split_csv: str | Path | None = None,
+    legacy_split_seed: int = LEGACY_SPLIT_SEED,
+    target_median_from_train: bool = False,
+    allow_full_pickle: bool = False,
 ) -> dict[str, Any]:
+    """Legacy phase 1. Without ``split_csv`` the gene split is drawn with ``legacy_split_seed`` (default 42, the split
+    of the bundled checkpoints) independently of phase 0, so phase-1 test genes can be phase-0 training genes and the
+    phase-1 ``test_metrics`` are not a held-out estimate. Use one split CSV for every phase (or the v2 workflow)."""
     config = config or SINGLE_CELL_TRANSFER_CONFIG
     set_seed(seed)
     device = resolve_device(device_name)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     print(f"[Phase1] seed={seed}, device={device}, output_dir={output_dir}")
-    data, scaling_summary, selected_cell_count, ordered_df = _build_notebook_phase1_data(config)
+    data, scaling_summary, selected_cell_count, ordered_df = _build_notebook_phase1_data(config, split_seed=legacy_split_seed)
     if split_csv:
-        data.train_mask, data.val_mask, data.test_mask = _split_masks_from_csv(split_csv, node_count=int(data.num_nodes))
+        data.train_mask, data.val_mask, data.test_mask = _split_masks_from_csv(
+            split_csv,
+            node_count=int(data.num_nodes),
+            transcript_ids=ordered_df["ordered_transcript_id"].astype(str).to_numpy(),
+        )
+    if target_median_from_train:  # L3 opt-in
+        data.y, y_scaling = rescale_target_with_train_median(
+            ordered_df[config.phase0_target_col].to_numpy(dtype=np.float64),
+            data.train_mask.nonzero(as_tuple=True)[0].cpu().numpy(),
+        )
+        scaling_summary = {**scaling_summary, "y": y_scaling}
     data = data.to(device)
 
     model = RBULK(sequence_dim=int(data.seq.shape[1])).to(device)
     phase0_checkpoint = Path(phase0_checkpoint_path)
     print(f"[Phase1] loading phase0 checkpoint: {phase0_checkpoint}")
-    model = _load_model_state(model, phase0_checkpoint, device=device)
+    model = _load_model_state(model, phase0_checkpoint, device=device, allow_full_pickle=allow_full_pickle)
     phase0_checkpoint_load = getattr(model, "_recipe_load_report", None)
 
     checkpoint = Path(checkpoint_path) if checkpoint_path else output_dir / "phase1_pseudobulk_model.pth"
@@ -1135,7 +1218,7 @@ def run_single_cell_phase1(
         torch.save(model.state_dict(), checkpoint)
     else:
         print(f"[Phase1] loading existing checkpoint: {checkpoint}")
-        model = _load_model_state(model, checkpoint, device=device)
+        model = _load_model_state(model, checkpoint, device=device, allow_full_pickle=allow_full_pickle)
         checkpoint_load_report = getattr(model, "_recipe_load_report", None)
 
     model.eval()
@@ -1192,6 +1275,8 @@ def run_single_cell_phase1(
             "ppi_csv": str(config.ppi_csv),
             "phase0_checkpoint": str(phase0_checkpoint_path),
             "split_csv": str(Path(split_csv).expanduser().resolve()) if split_csv else None,
+            "legacy_split_seed": None if split_csv else int(legacy_split_seed),
+            "target_median_from_train": bool(target_median_from_train),
         },
         "outputs": {
             "model": str(checkpoint),
@@ -1268,7 +1353,12 @@ def run_single_cell_phase2(
     config: SingleCellTransferConfig | None = None,
     split_csv: str | Path | None = None,
     use_bundled_cell_embeddings: bool = False,
+    legacy_split_seed: int = LEGACY_SPLIT_SEED,
+    target_median_from_train: bool = False,
+    allow_full_pickle: bool = False,
 ) -> dict[str, Any]:
+    """Legacy phase 2. Without ``split_csv`` the gene split is drawn with ``legacy_split_seed`` (default 42, the split
+    of the bundled checkpoints), independently of phases 0 and 1, so ``test_metrics`` are not a held-out estimate."""
     allowed_selection_metrics = {"train_loss", "train_r2", "val_loss", "val_r2"}  # never select on test genes
     if selection_metric not in allowed_selection_metrics:
         raise ValueError(
@@ -1293,14 +1383,24 @@ def run_single_cell_phase2(
     bulk_reference_df = load_bulk_reference_table(config.bulk_reference_csv)
     target_median = float(np.median(bulk_reference_df[[config.phase0_target_col]].values))
     label_values = np.log2((ordered_df[[config.phase0_target_col]].values / target_median) + 1.0).reshape(-1)
-    label_tensor = torch.tensor(label_values, dtype=torch.float32, device=device)
 
     if split_csv:
-        train_ids, val_ids, test_ids, _ = _split_arrays_from_csv(split_csv, node_count=len(label_values))
+        train_ids, val_ids, test_ids, _ = _split_arrays_from_csv(
+            split_csv,
+            node_count=len(label_values),
+            transcript_ids=ordered_df["ordered_transcript_id"].astype(str).to_numpy(),
+        )
     else:
         valid_gene_ids = np.where(label_values != 0)[0]
-        train_ids, temp_ids = train_test_split(valid_gene_ids, test_size=0.25, random_state=42)
-        test_ids, val_ids = train_test_split(temp_ids, test_size=0.5, random_state=42)
+        train_ids, temp_ids = train_test_split(valid_gene_ids, test_size=0.25, random_state=legacy_split_seed)
+        test_ids, val_ids = train_test_split(temp_ids, test_size=0.5, random_state=legacy_split_seed)
+    if target_median_from_train:  # L3 opt-in
+        label_tensor_values, y_scaling = rescale_target_with_train_median(
+            ordered_df[config.phase0_target_col].to_numpy(dtype=np.float64), train_ids
+        )
+        label_values = label_tensor_values.numpy().reshape(-1).astype(np.float64)
+        target_median = float(y_scaling["reference_median"])
+    label_tensor = torch.tensor(label_values, dtype=torch.float32, device=device)
 
     phase1_checkpoint_load = None
     cell_embedding_output = output_dir / "phase2_cell_embeddings.npy"
@@ -1321,7 +1421,9 @@ def run_single_cell_phase2(
     else:
         phase1_bulk_model = RBULK(sequence_dim=int(np.load(config.sequence_npy).shape[1])).to(device)
         print(f"[Phase2] loading phase1 checkpoint: {phase1_checkpoint_path}")
-        phase1_bulk_model = _load_model_state(phase1_bulk_model, Path(phase1_checkpoint_path), device=device)
+        phase1_bulk_model = _load_model_state(
+            phase1_bulk_model, Path(phase1_checkpoint_path), device=device, allow_full_pickle=allow_full_pickle
+        )
         phase1_checkpoint_load = getattr(phase1_bulk_model, "_recipe_load_report", None)
         pause_matrix_df = load_pause_matrix(str(config.pause_matrix_csv)).reindex(expression_df.index).fillna(0.0)
         ppi_edge_index, ppi_edge_attr = load_ppi_graph(config.ppi_csv, add_loops=True)
@@ -1424,7 +1526,7 @@ def run_single_cell_phase2(
         torch.save(model.state_dict(), checkpoint)
     else:
         print(f"[Phase2] loading existing checkpoint: {checkpoint}")
-        model = _load_model_state(model, checkpoint, device=device)
+        model = _load_model_state(model, checkpoint, device=device, allow_full_pickle=allow_full_pickle)
         checkpoint_load_report = getattr(model, "_recipe_load_report", None)
 
     train_loss, train_r2 = _evaluate_rsc(
@@ -1503,6 +1605,9 @@ def run_single_cell_phase2(
             "bundled_cell_outputs_npy": str(config.bundled_cell_outputs_npy),
             "use_bundled_cell_embeddings": bool(use_bundled_cell_embeddings),
             "split_csv": str(Path(split_csv).expanduser().resolve()) if split_csv else None,
+            "legacy_split_seed": None if split_csv else int(legacy_split_seed),
+            "target_median_from_train": bool(target_median_from_train),
+            "target_median": float(target_median),
             "selection_metric": selection_metric,
         },
         "outputs": {
@@ -1520,6 +1625,43 @@ def run_single_cell_phase2(
         summary["outputs"]["history"] = str(output_dir / "phase2_history.csv")
     save_json(output_dir / "phase2_summary.json", summary)
     return summary
+
+
+def _phase_chain_warnings(
+    steps: tuple[str, ...],
+    train_phase0: bool,
+    train_phase1: bool,
+    train_phase2: bool,
+    use_bundled_cell_embeddings: bool,
+    config: SingleCellTransferConfig,
+) -> list[str]:
+    """Messages for phase combinations where a retrained upstream phase is silently bypassed downstream (M3)."""
+    messages: list[str] = []
+    phase0_retrained = "phase0" in steps and train_phase0
+    phase1_retrained = "phase1" in steps and train_phase1
+    if phase0_retrained and "phase1" in steps and not train_phase1:
+        checkpoint = config.phase1_checkpoint
+        if checkpoint is not None and Path(checkpoint).exists():
+            messages.append(
+                f"Phase 0 is retrained but phase 1 is not (--train-phase1 not set): phase 1 loads the existing checkpoint "
+                f"{checkpoint}, which was fine-tuned from a different phase-0 model, so the new phase 0 is not used "
+                "downstream. Pass --train-phase1 (and --train-phase2) to propagate it."
+            )
+    if (phase0_retrained or phase1_retrained) and "phase2" in steps and use_bundled_cell_embeddings:
+        messages.append(
+            f"An upstream phase is retrained but phase 2 uses the bundled cell embeddings "
+            f"({config.bundled_cell_embeddings_npy}), which come from the bundled phase-1 model; the retrained model is "
+            "not used by phase 2. Drop --use-bundled-cell-embeddings to recompute the embeddings."
+        )
+    if (phase0_retrained or phase1_retrained) and "phase2" in steps and not train_phase2:
+        checkpoint = config.phase2_checkpoint or config.bundled_phase2_checkpoint
+        if checkpoint is not None and Path(checkpoint).exists():
+            messages.append(
+                f"An upstream phase is retrained but phase 2 is not (--train-phase2 not set): the existing phase-2 head "
+                f"{checkpoint} was trained on embeddings of a different phase-1 model and is applied to the new ones. "
+                "Pass --train-phase2 to retrain it."
+            )
+    return messages
 
 
 def run_single_cell_transfer(
@@ -1553,7 +1695,18 @@ def run_single_cell_transfer(
     phase2_n_neighbors: int = 3,
     phase2_n_pcs: int = 50,
     phase2_selection_metric: str = "val_r2",
+    legacy_split_seed: int = LEGACY_SPLIT_SEED,
+    target_median_from_train: bool = False,
+    allow_full_pickle: bool = False,
+    strict_phase_chain: bool = False,
 ) -> dict[str, Any]:
+    """First-release (legacy) single-cell Module D: phase 0 -> phase 1 -> phase 2.
+
+    The phase-1 and phase-2 gene splits are drawn independently of phase 0 unless split CSVs are given, so their
+    ``test_metrics`` are not held-out estimates; use the v2 workflow (``run_module_d.py`` default) for held-out results.
+    When an upstream phase is retrained but a downstream phase would reuse a bundled checkpoint or bundled cell
+    embeddings, a ``RuntimeWarning`` is emitted and recorded under ``phase_chain_warnings`` in the summary
+    (``strict_phase_chain=True`` raises a ``ValueError`` instead)."""
     config = with_single_cell_input_paths(
         SINGLE_CELL_TRANSFER_CONFIG,
         data_root=data_root,
@@ -1578,6 +1731,18 @@ def run_single_cell_transfer(
     print(f"[Transfer] steps={steps}, seed={seed}, output_dir={output_dir}")
 
     steps = tuple(step.lower() for step in steps)
+    phase_chain_warnings = _phase_chain_warnings(
+        steps=steps,
+        train_phase0=train_phase0,
+        train_phase1=train_phase1,
+        train_phase2=train_phase2,
+        use_bundled_cell_embeddings=use_bundled_cell_embeddings,
+        config=config,
+    )
+    for message in phase_chain_warnings:
+        if strict_phase_chain:
+            raise ValueError(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
     phase0_summary = None
     phase1_summary = None
     phase2_summary = None
@@ -1594,6 +1759,8 @@ def run_single_cell_transfer(
             train=train_phase0,
             config=config,
             split_csv=phase0_split_csv,
+            target_median_from_train=target_median_from_train,
+            allow_full_pickle=allow_full_pickle,
         )
     if "phase1" in steps:
         phase0_checkpoint_path = (
@@ -1611,6 +1778,9 @@ def run_single_cell_transfer(
             checkpoint_path=phase1_model_checkpoint,
             config=config,
             split_csv=phase1_split_csv,
+            legacy_split_seed=legacy_split_seed,
+            target_median_from_train=target_median_from_train,
+            allow_full_pickle=allow_full_pickle,
         )
     if "phase2" in steps:
         phase1_checkpoint_path = (
@@ -1632,6 +1802,9 @@ def run_single_cell_transfer(
             n_neighbors=phase2_n_neighbors,
             n_pcs=phase2_n_pcs,
             selection_metric=phase2_selection_metric,
+            legacy_split_seed=legacy_split_seed,
+            target_median_from_train=target_median_from_train,
+            allow_full_pickle=allow_full_pickle,
         )
 
     summary = {
@@ -1658,7 +1831,10 @@ def run_single_cell_transfer(
             "phase2_n_neighbors": int(phase2_n_neighbors),
             "phase2_n_pcs": int(phase2_n_pcs),
             "phase2_selection_metric": phase2_selection_metric,
+            "legacy_split_seed": int(legacy_split_seed),
+            "target_median_from_train": bool(target_median_from_train),
         },
+        "phase_chain_warnings": phase_chain_warnings,
         "phase0": phase0_summary,
         "phase1": phase1_summary,
         "phase2": phase2_summary,

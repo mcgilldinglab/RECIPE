@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import random
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,29 @@ def set_seed(seed: int = 0) -> None:
     torch.backends.cudnn.enabled = False
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
+
+
+def load_protein_split(path, order_ids) -> np.ndarray:
+    """Shared protein split (CSV with columns protein_id, split in train/val/test[/unused]): one split for phase 0,
+    phase 12, phase 3 and both conditions, so the test proteins are never a training target in any phase."""
+    df = pd.read_csv(path)
+    for column in ("protein_id", "split"):
+        if column not in df.columns:
+            raise ValueError(f"Protein split CSV {path} must have a '{column}' column.")
+    ids = df["protein_id"].astype(str)
+    if ids.duplicated().any():
+        raise ValueError(f"Protein split CSV {path} lists {int(ids.duplicated().sum())} protein_id value(s) more than once.")
+    lab = pd.Series(df["split"].astype(str).str.lower().to_numpy(), index=ids).reindex(pd.Index(order_ids).astype(str))
+    if lab.isna().any():
+        raise ValueError(f"{int(lab.isna().sum())} proteins of the bundle order are missing from {path}")
+    return lab.to_numpy()
+
+
+NO_PROTEIN_SPLIT_WARNING = (
+    "WARNING: no --protein-split-csv given; this phase draws its own split, so phase-0, phase-12 and phase-3 splits "
+    "differ and test metrics after phase 0 are not held-out estimates (phase 12 splits only cells: its train, val and "
+    "test graphs hold the same proteins with the same bulk labels). Pass one protein split CSV to every phase."
+)
 
 
 def resolve_device(device_name: str) -> torch.device:
@@ -100,6 +124,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--phase3-n-pcs", type=int, default=20)
     parser.add_argument("--sc-normalize-target-sum", type=float, default=1e4)
     parser.add_argument("--condition", choices=["both", "C10", "SVEC"], default="both")
+    parser.add_argument(
+        "--protein-split-csv",
+        default=None,
+        help="Shared protein split (protein_id,split), the same file as in phase 0 and phase 12; replaces the random split.",
+    )
     return parser.parse_args()
 
 
@@ -298,9 +327,14 @@ def main() -> None:
     test_frac = 1.0 - train_frac - val_frac
     if test_frac <= 0:
         raise ValueError("train_frac + val_frac must be < 1.")
-    train_idx, temp_idx = train_test_split(eligible_idx, test_size=(1.0 - train_frac), random_state=args.seed)
-    val_relative = val_frac / (val_frac + test_frac)
-    val_idx, test_idx = train_test_split(temp_idx, train_size=val_relative, random_state=args.seed)
+    if args.protein_split_csv:
+        lab = load_protein_split(args.protein_split_csv, order_ids)
+        train_idx, val_idx, test_idx = (eligible_idx[lab[eligible_idx] == k] for k in ("train", "val", "test"))
+    else:
+        print(NO_PROTEIN_SPLIT_WARNING, file=sys.stderr, flush=True)
+        train_idx, temp_idx = train_test_split(eligible_idx, test_size=(1.0 - train_frac), random_state=args.seed)
+        val_relative = val_frac / (val_frac + test_frac)
+        val_idx, test_idx = train_test_split(temp_idx, train_size=val_relative, random_state=args.seed)
 
     split_map = np.full((len(order_ids),), "unused", dtype=object)
     split_map[train_idx] = "train"
@@ -427,6 +461,7 @@ def main() -> None:
         "matched_cell_count": int(len(matched_cell_idx)),
         "matched_c10_count": int(len(c10_full_idx)),
         "matched_svec_count": int(len(svec_full_idx)),
+        "protein_split_csv": str(Path(args.protein_split_csv).resolve()) if args.protein_split_csv else None,
         "eligible_protein_count": int(len(eligible_idx)),
         "train_protein_count": int(len(train_idx)),
         "val_protein_count": int(len(val_idx)),

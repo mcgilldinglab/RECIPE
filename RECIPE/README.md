@@ -196,15 +196,47 @@ python scripts/run_recipe.py \
   --single-cell-assay scriboseq \
   --bulk-unknown-split-csv "${DATA_ROOT}/splits/bulk_mouse_unknown_seed12.csv" \
   --bulk-known-split-csv "${DATA_ROOT}/splits/bulk_mouse_known_seed12.csv" \
-  --phase0-split-csv "${DATA_ROOT}/splits/single_cell_self_learning_seed12.csv" \
-  --phase1-split-csv "${DATA_ROOT}/splits/single_cell_module_a_seed42.csv" \
-  --phase2-split-csv "${DATA_ROOT}/splits/single_cell_graph_seed42.csv" \
+  --single-cell-split-csv "${DATA_ROOT}/splits/single_cell_split_rs42.csv" \
   --skip-candidate-inference \
-  --use-bundled-cell-embeddings \
   --output-root "${OUTPUT_ROOT}/all_modules"
 ```
 
-In this combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs. The command uses bundled checkpoints unless the matching training flags are passed. Add `--bulk-train`, `--train-edge-classifier`, `--train-phase0`, `--train-phase1`, or `--train-phase2` to retrain those parts. When Module A is retrained in the same command, Module C uses that model (`${OUTPUT_ROOT}/all_modules/module_a/model.pth`); otherwise it uses the bundled known-protein bulk checkpoint, never a `model.pth` left in the output folder by an earlier run. `--skip-candidate-inference` avoids the all-pairs PPI scan for quick review runs (input interactions are still scored and the removed ones reported); remove it to generate the added interactions in `candidate_edges.csv`, or pass a precomputed file with `--candidate-edge-csv`. The refinement thresholds are `--ppi-add-threshold` (default 0.97) and `--ppi-remove-threshold` (default 0.2). Per-module commands, explicit input paths, and expected output files are in `docs/reproduction.md`.
+Module D of this command is the revised single-cell model v2, as `run_module_d.py` runs by default: one gene split
+(`--single-cell-split-csv`, default `single_cell_split_rs42.csv`) is used by every phase, so its test genes are never a training
+label. Phase 0 is trained on that split unless `--phase0-checkpoint` gives one trained on the same split; the v2 options
+`--phase2-seeds`, `--graph-seed`, `--deviation-lambda`, `--translatome-csv` and `--head-mode` are passed through (all other
+v2 options: `run_module_d.py`). Outputs are under `${OUTPUT_ROOT}/all_modules/module_d/single_cell_v2/`.
+
+The first-release single-cell workflow is still available with `--scriboseq-model legacy`, to reproduce the original
+checkpoints:
+
+```bash
+python scripts/run_recipe.py \
+  --modules D \
+  --seed 12 \
+  --device auto \
+  --data-root "${DATA_ROOT}" \
+  --model-root "${MODEL_ROOT}" \
+  --single-cell-assay scriboseq \
+  --scriboseq-model legacy \
+  --phase0-split-csv "${DATA_ROOT}/splits/single_cell_self_learning_seed12.csv" \
+  --phase1-split-csv "${DATA_ROOT}/splits/single_cell_module_a_seed42.csv" \
+  --phase2-split-csv "${DATA_ROOT}/splits/single_cell_graph_seed42.csv" \
+  --use-bundled-cell-embeddings \
+  --output-root "${OUTPUT_ROOT}/module_d_legacy"
+```
+
+In the legacy workflow phases 0, 1 and 2 each use their own gene split (above: three different split files; without split
+files, phases 1 and 2 use `--legacy-split-seed`, default 42, whatever `--seed` is), and all three phases are supervised on the
+same bulk `NC3` target. Most phase-1 and phase-2 test genes were therefore training genes of an earlier phase, so the legacy
+phase-1/phase-2 `test_metrics` are **not held-out estimates**; use model v2 for held-out results. The legacy-only options
+(`--train-phase1`, `--train-phase2`, `--phase1-checkpoint`, `--phase2-checkpoint`, `--phase0/1/2-split-csv`,
+`--use-bundled-cell-embeddings`) are refused without `--scriboseq-model legacy`. When an upstream phase is retrained
+(`--train-phase0`/`--train-phase1`) but a later phase would still use a bundled checkpoint or the bundled cell embeddings, a
+warning is printed and listed under `phase_chain_warnings` in `single_cell_transfer_summary.json`; add the downstream
+`--train-phase*` flags (and drop `--use-bundled-cell-embeddings`) to propagate the retrained model.
+
+In the combined command, `--species mouse` applies to Modules A-C. `--single-cell-assay scriboseq` makes Module D use the human scRibo-seq transfer inputs. Modules A-C use bundled checkpoints unless the matching training flags are passed: add `--bulk-train` or `--train-edge-classifier` to retrain those parts (`--train-phase0/1/2` apply to the legacy single-cell workflow). When Module A is retrained in the same command, Module C uses that model (`${OUTPUT_ROOT}/all_modules/module_a/model.pth`); otherwise it uses the bundled known-protein bulk checkpoint, never a `model.pth` left in the output folder by an earlier run. `--skip-candidate-inference` avoids the all-pairs PPI scan for quick review runs (input interactions are still scored and the removed ones reported); remove it to generate the added interactions in `candidate_edges.csv`, or pass a precomputed file with `--candidate-edge-csv`. The refinement thresholds are `--ppi-add-threshold` (default 0.97) and `--ppi-remove-threshold` (default 0.2). Per-module commands, explicit input paths, and expected output files are in `docs/reproduction.md`.
 
 ## Outputs
 

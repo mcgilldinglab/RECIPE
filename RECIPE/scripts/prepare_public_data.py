@@ -91,20 +91,31 @@ def _file_status(root: Path, relative_path: str) -> dict[str, Any]:
 
 
 def _prepare_normalized_expression(data_root: Path, force: bool) -> dict[str, Any]:
+    """The bundled single_cell/expression_normalized.csv (original gene-specific normalisation, input of the legacy
+    single-cell model) cannot be regenerated from expression_raw.csv and is never written here. A CPM matrix is written
+    to single_cell/expression_cpm.csv when the bundled file is missing or ``force`` is set."""
     expression_csv = data_root / "single_cell" / "expression_raw.csv"
-    output_csv = data_root / "single_cell" / "expression_normalized.csv"
+    legacy_csv = data_root / "single_cell" / "expression_normalized.csv"
+    output_csv = data_root / "single_cell" / "expression_cpm.csv"
 
-    if output_csv.exists() and not force:
-        return {"status": "present", "output_csv": str(output_csv)}
+    if legacy_csv.exists() and not force:
+        return {"status": "present", "output_csv": str(legacy_csv)}
     if not expression_csv.exists():
         return {"status": "missing_raw_expression", "expression_csv": str(expression_csv)}
 
+    result = normalize_gene_by_cell_matrix(
+        expression_csv=expression_csv,
+        output_csv=output_csv,
+        target_sum=1e6,
+        overwrite=force,
+    )
     return {
-        "status": "generated",
-        **normalize_gene_by_cell_matrix(
-            expression_csv=expression_csv,
-            output_csv=output_csv,
-            target_sum=1e6,
+        **result,
+        "status": "generated_cpm",
+        "write_status": result["status"],
+        "note": (
+            "CPM written to expression_cpm.csv; it is not a substitute for the bundled expression_normalized.csv, "
+            "which the legacy single-cell model needs (download the bundled file)."
         ),
     }
 
@@ -136,7 +147,12 @@ def main() -> None:
         action="store_true",
         help="Build data/networks/mouse_coexpression.csv for Module C coexpression summaries.",
     )
-    parser.add_argument("--force-normalize", action="store_true", help="Rebuild single_cell/expression_normalized.csv.")
+    parser.add_argument(
+        "--force-normalize",
+        action="store_true",
+        help="(Re)write the CPM matrix single_cell/expression_cpm.csv. The bundled expression_normalized.csv is never "
+        "overwritten.",
+    )
     parser.add_argument("--force-coexpression", action="store_true", help="Rebuild networks/mouse_coexpression.csv.")
     parser.add_argument("--manifest-json", default=None, help="Optional JSON path for the preparation summary.")
     args = parser.parse_args()

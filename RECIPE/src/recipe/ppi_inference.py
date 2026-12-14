@@ -32,6 +32,7 @@ import torch.nn as nn
 import torch.optim as optim
 
 from .bulk_data import load_ppi_graph
+from .utils import full_pickle_allowed, full_pickle_refused_message
 
 PAIR_ENCODINGS = ("add", "concat")
 DEFAULT_PAIR_ENCODING = "add"
@@ -115,16 +116,25 @@ def _extract_state_dict(checkpoint: Any) -> dict[str, torch.Tensor] | None:
     return None
 
 
-def _checkpoint_loader_with_legacy_mlp(path: Path, map_location: torch.device | str) -> Any:
+def _checkpoint_loader_with_legacy_mlp(
+    path: Path, map_location: torch.device | str, allow_full_pickle: bool = False
+) -> Any:
     """Load a checkpoint: plain tensors first (``weights_only=True``), then a pickled first-release model.
 
-    The fallback unpickles a full model object, so it is only used for the checkpoints bundled with RECIPE or
-    files the user trusts.
+    The fallback unpickles a full model object, which can run arbitrary code. It is used automatically only for the
+    checkpoints bundled with RECIPE (inside the models directory); any other file needs ``allow_full_pickle=True``
+    (``--allow-full-pickle``). A warning is emitted whenever the fallback is used.
     """
     try:
         return torch.load(path, map_location=map_location, weights_only=True)
-    except (pickle.UnpicklingError, RuntimeError, AttributeError):
-        pass
+    except (pickle.UnpicklingError, RuntimeError, AttributeError) as error:
+        if not full_pickle_allowed(path, allow_full_pickle):
+            raise pickle.UnpicklingError(full_pickle_refused_message(path)) from error
+    warnings.warn(
+        f"{path} is not a plain state dict; unpickling it as a full first-release model object. Only load trusted files.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
 
     had_mlp = hasattr(__main__, "MLP")
     previous_mlp = getattr(__main__, "MLP", None)
@@ -160,12 +170,13 @@ def load_edge_classifier_checkpoint(
     checkpoint_path: str | Path,
     embedding_dim: int,
     device: torch.device,
+    allow_full_pickle: bool = False,
 ) -> tuple[nn.Module, dict[str, Any]]:
     path = Path(checkpoint_path)
     if not path.exists():
         raise FileNotFoundError(f"Edge-classifier checkpoint not found: {path}")
 
-    checkpoint = _checkpoint_loader_with_legacy_mlp(path, map_location=device)
+    checkpoint = _checkpoint_loader_with_legacy_mlp(path, map_location=device, allow_full_pickle=allow_full_pickle)
     if isinstance(checkpoint, nn.Module):
         model = checkpoint.to(device)
         model.eval()

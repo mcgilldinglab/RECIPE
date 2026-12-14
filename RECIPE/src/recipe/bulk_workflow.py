@@ -19,6 +19,7 @@ from .bulk_regression import (
     build_bulk_graph_from_dataframe,
     predict_bulk_outputs,
     train_single_graph_bulk,
+    rescale_target_with_train_median,
 )
 from .config import BulkTaskConfig, get_bulk_task_config, with_bulk_input_paths
 from .models import RBULK
@@ -188,12 +189,14 @@ def load_labeled_splits_from_csv(
     )
 
 
-def _torch_load_checkpoint(checkpoint_path: Path, device: torch.device):
-    return load_torch_checkpoint(checkpoint_path, map_location=device)
+def _torch_load_checkpoint(checkpoint_path: Path, device: torch.device, allow_full_pickle: bool = False):
+    return load_torch_checkpoint(checkpoint_path, map_location=device, allow_full_pickle=allow_full_pickle)
 
 
-def load_model_state(model: torch.nn.Module, checkpoint_path: Path, device: torch.device) -> torch.nn.Module:
-    payload = _torch_load_checkpoint(checkpoint_path, device)
+def load_model_state(
+    model: torch.nn.Module, checkpoint_path: Path, device: torch.device, allow_full_pickle: bool = False
+) -> torch.nn.Module:
+    payload = _torch_load_checkpoint(checkpoint_path, device, allow_full_pickle=allow_full_pickle)
     metadata = None
     if isinstance(payload, dict) and "state_dict" in payload:
         metadata = payload.get("recipe_metadata")
@@ -443,7 +446,13 @@ def run_bulk_module(
     target_col: str | None = None,
     pause_col: str | None = None,
     use_pause: bool = True,
+    target_median_from_train: bool = False,
+    allow_full_pickle: bool = False,
 ) -> dict[str, Any]:
+    """Modules A/B. ``target_median_from_train`` (opt-in, default False) computes the median of the target
+    scaling log2(y / median + 1) over the training nodes only; by default it is the median over all rows of the
+    reference table, which includes the test rows (a single scalar, so a minor leak; the bundled checkpoints use the
+    default). ``allow_full_pickle`` permits unpickling a non-bundled checkpoint that stores a whole Python object."""
     set_seed(seed)
     device = resolve_device(device_name)
     output_dir = Path(output_dir)
@@ -476,6 +485,12 @@ def run_bulk_module(
         if split_csv_path
         else build_labeled_splits(data.y, seed=seed)
     )
+    if target_median_from_train:
+        data.y, scaling_summary["y"] = rescale_target_with_train_median(
+            bulk_df[scaling_summary["target_col"]].to_numpy(dtype=np.float64),
+            splits.train_idx.cpu().numpy(),
+            scale_method=scale_method,
+        )
     default_exists = config.default_checkpoint is not None and Path(config.default_checkpoint).exists()
     if not train and checkpoint_path is None and default_exists:
         require_checkpoint_for_custom_inputs(
@@ -523,7 +538,7 @@ def run_bulk_module(
         )
         training_summary["trained_checkpoint"] = str(checkpoint)
     else:
-        model = load_model_state(model, checkpoint, device=device)
+        model = load_model_state(model, checkpoint, device=device, allow_full_pickle=allow_full_pickle)
         load_report = getattr(model, "_recipe_load_report", None) or {}
         training_summary["loaded_checkpoint"] = str(checkpoint)
         training_summary["checkpoint_load"] = {k: v for k, v in load_report.items() if k != "recipe_metadata"}

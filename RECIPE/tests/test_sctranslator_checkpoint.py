@@ -18,7 +18,7 @@ def test_load_sctranslator_model_from_full_checkpoint(tmp_path):
     checkpoint = tmp_path / "full.pt"
     torch.save(torch.nn.Linear(2, 1), checkpoint)
 
-    model = MODULE.load_sctranslator_model(checkpoint, None, torch.device("cpu"))
+    model = MODULE.load_sctranslator_model(checkpoint, None, torch.device("cpu"), allow_full_pickle=True)
 
     assert isinstance(model, torch.nn.Linear)
 
@@ -31,7 +31,7 @@ def test_load_sctranslator_model_from_state_dict(tmp_path):
     torch.save(base, base_checkpoint)
     torch.save(expected.state_dict(), weights_checkpoint)
 
-    model = MODULE.load_sctranslator_model(weights_checkpoint, base_checkpoint, torch.device("cpu"))
+    model = MODULE.load_sctranslator_model(weights_checkpoint, base_checkpoint, torch.device("cpu"), allow_full_pickle=True)
 
     for actual, target in zip(model.parameters(), expected.parameters()):
         assert torch.equal(actual, target)

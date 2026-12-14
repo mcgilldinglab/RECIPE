@@ -200,3 +200,71 @@ def run_single_cell_v2(
                "conditions_without_condition_module": sorted(set(pd.unique(fractions)) - set(shifts or {}) - {control_label})}
     save_json(output_dir / "single_cell_v2_summary.json", summary)
     return summary
+
+
+def run_scriboseq_v2_module(
+    output_dir: str | Path,
+    seed: int = 12,
+    device_name: str | None = None,
+    data_root: str | Path | None = None,
+    model_root: str | Path | None = None,
+    split_csv: str | Path | None = None,
+    phase0_checkpoint: str | Path | None = None,
+    phase2_seeds: Sequence[int] = (15,),
+    n_neighbors: int = 3,
+    n_pcs: int = 50,
+    graph_seed: int = 42,
+    deviation_lambda: float = 1.0,
+    translatome_csv: str | Path | None = None,
+    cds_features_csv: str | Path | None = None,
+    centring: str = "all",
+    head_mode: str = "gene",
+    deviation_smoothing: str = "knn",
+    base_features: str = "all",
+    bulk_reference_csv: str | Path | None = None,
+    transcript_order_csv: str | Path | None = None,
+    sequence_npy: str | Path | None = None,
+    ppi_csv: str | Path | None = None,
+    cds_csv: str | Path | None = None,
+    phase0_pause_csv: str | Path | None = None,
+    phase1_pause_csv: str | Path | None = None,
+    expression_csv: str | Path | None = None,
+    metadata_csv: str | Path | None = None,
+) -> dict[str, Any]:
+    """Single-cell Ribo-seq Module D, model v2 (default of ``run_module_d.py`` and ``run_recipe.py``).
+
+    One gene split (``split_csv``; default ``<data_root>/splits/single_cell_split_rs42.csv``) is used by every phase.
+    Phase 0 is trained on that split unless ``phase0_checkpoint`` (trained on the same split) is given; then
+    :func:`run_single_cell_v2` runs phase 1, the per-cell encoding and phase 2 under ``<output_dir>/single_cell_v2``.
+    """
+    from .assets import DATA_ROOT
+    from .config import with_single_cell_input_paths
+    from .single_cell_riboseq_workflow import run_single_cell_transfer
+
+    root = Path(data_root) if data_root else DATA_ROOT
+    if not split_csv:
+        split_csv = root / "splits" / "single_cell_split_rs42.csv"
+        print(f"[SC-v2] split CSV not given, using {split_csv}")
+    split_csv = str(split_csv)
+    out = Path(output_dir).expanduser().resolve()
+    if phase0_checkpoint is None:
+        run_single_cell_transfer(
+            output_dir=out, steps=("phase0",), seed=seed, device_name=device_name, train_phase0=True,
+            data_root=data_root, model_root=model_root, bulk_reference_csv=bulk_reference_csv,
+            transcript_order_csv=transcript_order_csv, sequence_npy=sequence_npy, ppi_csv=ppi_csv, cds_csv=cds_csv,
+            phase0_pause_csv=phase0_pause_csv, phase0_split_csv=split_csv,
+        )
+        phase0_checkpoint = out / "phase0" / "phase0_bulk_self_learning_model.pth"
+    config = with_single_cell_input_paths(
+        SINGLE_CELL_TRANSFER_CONFIG, data_root=data_root, model_root=model_root, bulk_reference_csv=bulk_reference_csv,
+        sequence_npy=sequence_npy, ppi_csv=ppi_csv, cds_csv=cds_csv, phase1_pause_csv=phase1_pause_csv,
+        expression_csv=expression_csv, metadata_csv=metadata_csv,
+    )
+    return run_single_cell_v2(
+        output_dir=out / "single_cell_v2", phase0_checkpoint=phase0_checkpoint, split_csv=split_csv,
+        seeds=[int(s) for s in phase2_seeds], config=config, device_name=device_name,
+        n_neighbors=n_neighbors, n_pcs=n_pcs, graph_seed=graph_seed, deviation_lambda=deviation_lambda,
+        translatome_csv=translatome_csv,
+        cds_features_csv=cds_features_csv or (root / "single_cell" / "gene_cds_features.csv"),
+        centring=centring, head_mode=head_mode, deviation_smoothing=deviation_smoothing, base_features=base_features,
+    )

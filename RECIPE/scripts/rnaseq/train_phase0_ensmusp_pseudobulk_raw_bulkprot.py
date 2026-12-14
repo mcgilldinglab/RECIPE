@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 import random
+import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +38,29 @@ def set_seed(seed: int = 0) -> None:
     torch.backends.cudnn.enabled = False
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
+
+
+def load_protein_split(path, order_ids) -> np.ndarray:
+    """Shared protein split (CSV with columns protein_id, split in train/val/test[/unused]): one split for phase 0,
+    phase 12, phase 3 and both conditions, so the test proteins are never a training target in any phase."""
+    df = pd.read_csv(path)
+    for column in ("protein_id", "split"):
+        if column not in df.columns:
+            raise ValueError(f"Protein split CSV {path} must have a '{column}' column.")
+    ids = df["protein_id"].astype(str)
+    if ids.duplicated().any():
+        raise ValueError(f"Protein split CSV {path} lists {int(ids.duplicated().sum())} protein_id value(s) more than once.")
+    lab = pd.Series(df["split"].astype(str).str.lower().to_numpy(), index=ids).reindex(pd.Index(order_ids).astype(str))
+    if lab.isna().any():
+        raise ValueError(f"{int(lab.isna().sum())} proteins of the bundle order are missing from {path}")
+    return lab.to_numpy()
+
+
+NO_PROTEIN_SPLIT_WARNING = (
+    "WARNING: no --protein-split-csv given; this phase draws its own split, so phase-0, phase-12 and phase-3 splits "
+    "differ and test metrics after phase 0 are not held-out estimates (phase 12 splits only cells: its train, val and "
+    "test graphs hold the same proteins with the same bulk labels). Pass one protein split CSV to every phase."
+)
 
 
 def resolve_device(device_name: str) -> torch.device:
@@ -107,7 +132,19 @@ def choose_positive_safe_stat(values: np.ndarray, name: str) -> float:
     return positive_median
 
 
-def align_to_order(df: pd.DataFrame, order_ids: pd.Index, label: str) -> pd.DataFrame:
+def align_to_order(df: pd.DataFrame, order_ids: pd.Index, label: str, strict: bool = False) -> pd.DataFrame:
+    """Rows of ``df`` in the order of ``order_ids``. Proteins of the order missing from ``df`` become NaN rows; they are
+    reported (warning with counts, or ``ValueError`` when ``strict``) instead of passing silently."""
+    present = pd.Index(df["protein_id"].astype(str))
+    missing = pd.Index(order_ids).astype(str).difference(present)
+    if len(missing):
+        message = (
+            f"{label}: {len(missing)} of {len(order_ids)} proteins of the bundle order are missing "
+            f"(first: {list(missing[:5])}); their values are NaN (zero-filled as input, unlabelled as target)."
+        )
+        if strict:
+            raise ValueError(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
     aligned = (
         df.drop_duplicates("protein_id")
         .assign(protein_id=df["protein_id"].astype(str))
@@ -115,8 +152,6 @@ def align_to_order(df: pd.DataFrame, order_ids: pd.Index, label: str) -> pd.Data
         .reindex(order_ids)
         .reset_index()
     )
-    if aligned["protein_id"].isna().any():
-        raise ValueError(f"{label} failed to align to the requested order.")
     return aligned
 
 
@@ -165,6 +200,11 @@ def main() -> None:
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--device", default="cuda:1")
     parser.add_argument("--condition", choices=["both", "C10", "SVEC"], default="both")
+    parser.add_argument(
+        "--protein-split-csv",
+        default=None,
+        help="Shared protein split (protein_id,split) used by phase 0, phase 12 and phase 3; replaces the random split.",
+    )
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
@@ -221,8 +261,13 @@ def main() -> None:
         labeled_union = np.where(mask_c10)[0].astype(np.int64)
     elif args.condition == "SVEC":
         labeled_union = np.where(mask_svec)[0].astype(np.int64)
-    train_idx, temp_idx = train_test_split(labeled_union, test_size=0.25, random_state=args.seed)
-    val_idx, test_idx = train_test_split(temp_idx, test_size=1.0 / 3.0, random_state=args.seed)
+    if args.protein_split_csv:
+        lab = load_protein_split(args.protein_split_csv, order_ids)
+        train_idx, val_idx, test_idx = (labeled_union[lab[labeled_union] == k] for k in ("train", "val", "test"))
+    else:
+        print(NO_PROTEIN_SPLIT_WARNING, file=sys.stderr, flush=True)
+        train_idx, temp_idx = train_test_split(labeled_union, test_size=0.25, random_state=args.seed)
+        val_idx, test_idx = train_test_split(temp_idx, test_size=1.0 / 3.0, random_state=args.seed)
 
     def subset(mask: np.ndarray, idx: np.ndarray) -> np.ndarray:
         return np.asarray([i for i in idx if mask[i]], dtype=np.int64)
@@ -380,6 +425,7 @@ def main() -> None:
         "bundle_dir": str(bundle_dir),
         "ppi_path": str(ppi_path),
         "condition": args.condition,
+        "protein_split_csv": str(Path(args.protein_split_csv).resolve()) if args.protein_split_csv else None,
         "target_definition": {
             "C10": c10_cols,
             "SVEC": svec_cols,

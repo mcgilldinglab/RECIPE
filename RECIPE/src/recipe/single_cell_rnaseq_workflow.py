@@ -80,6 +80,72 @@ def run_phase3_c10_svec_scatter(script_args: Sequence[str] | None = None) -> Non
     _run_script_main(PHASE3_C10_SVEC_SCATTER_SCRIPT, script_args)
 
 
+SCRNASEQ_NO_PROTEIN_SPLIT_WARNING = (
+    "scRNA-seq Module D runs without --protein-split-csv: phase 0 draws its own protein split, phase 12 splits only "
+    "cells (train, val and test graphs hold the same proteins with the same bulk labels) and phase 3 draws another "
+    "protein split, so the phase-12 test_metrics are within-protein consistency, not a held-out estimate, and phase-3 "
+    "test proteins were phase-12 targets. Pass one protein split CSV (protein_id,split) to every phase for held-out results."
+)
+
+
+def _resolve_required(value: str | Path | None, option: str) -> str:
+    if value is None:
+        raise ValueError(f"{option} is required for the scRNA-seq workflow.")
+    return str(Path(value).expanduser().resolve())
+
+
+def default_scrnaseq_args(
+    step: str,
+    output_dir: str | Path,
+    bundle_dir: str | Path | None,
+    ppi_path: str | Path | None = None,
+    truth_csv: str | Path | None = None,
+    mapping_xlsx: str | Path | None = None,
+    seed: int = 12,
+    device: str = "auto",
+    protein_split_csv: str | Path | None = None,
+) -> list[str]:
+    """Default arguments of one scRNA-seq Module D step (phase0, phase12 or phase3). The phases are chained through
+    ``output_dir``: phase 12 reads ``phase0/summary.json`` and ``phase0/best_model.pth``, phase 3 reads
+    ``phase2_hidden_cache``. ``protein_split_csv`` (protein_id,split) is passed to every phase when given."""
+    output_root = Path(output_dir).expanduser().resolve()
+    bundle = _resolve_required(bundle_dir, "--scrnaseq-bundle-dir")
+    split_args = ["--protein-split-csv", _resolve_required(protein_split_csv, "--protein-split-csv")] if protein_split_csv else []
+    if step == "phase0":
+        return [
+            "--bundle-dir", bundle,
+            "--ppi-path", _resolve_required(ppi_path, "--scrnaseq-ppi-path"),
+            "--output-dir", str(output_root / "phase0"),
+            "--seed", str(seed),
+            "--device", str(device),
+            *split_args,
+        ]
+    if step == "phase12":
+        phase0_dir = output_root / "phase0"
+        return [
+            "--bundle-dir", bundle,
+            "--phase0-summary", str(phase0_dir / "summary.json"),
+            "--phase0-model", str(phase0_dir / "best_model.pth"),
+            "--ppi-path", _resolve_required(ppi_path, "--scrnaseq-ppi-path"),
+            "--output-root", str(output_root / "phase12"),
+            "--seed", str(seed),
+            "--device", str(device),
+            *split_args,
+        ]
+    if step == "phase3":
+        return [
+            "--bundle-dir", bundle,
+            "--hidden-cache-root", str(output_root / "phase2_hidden_cache"),
+            "--truth-csv", _resolve_required(truth_csv, "--nanospins-truth-csv"),
+            "--mapping-xlsx", _resolve_required(mapping_xlsx, "--nanospins-mapping-xlsx"),
+            "--output-root", str(output_root / "phase3"),
+            "--seed", str(seed),
+            "--device", str(device),
+            *split_args,
+        ]
+    raise ValueError(f"Unsupported scRNA-seq workflow step: {step}")
+
+
 def run_scrnaseq_workflow(
     bulk_module_args: Sequence[str] | None = None,
     phase1_rnaseq_pseudo_bulk_finetuning_args: Sequence[str] | None = None,

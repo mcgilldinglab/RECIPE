@@ -193,24 +193,22 @@ def split_gene_ids(label_values: np.ndarray | pd.Series, seed: int = 42):
     return train_gene_ids, val_gene_ids, test_gene_ids
 
 
-def compute_rich_loss_and_metrics(
+def _rich_gene_terms(
     predictions: torch.Tensor,
     batch,
     label_tensor: torch.Tensor,
-) -> tuple[Optional[torch.Tensor], float, float]:
+) -> tuple[list[torch.Tensor], list[float], list[float]]:
+    """Per gene of the batch: MSE between the Rich-cell mean prediction and the gene label, and the two values."""
     rich_mask = batch.rich_mask.view(-1).bool()
     gene_ids = batch.gene_ids.view(-1)
-
+    losses: list[torch.Tensor] = []
+    all_preds: list[float] = []
+    all_labels: list[float] = []
     if int(rich_mask.sum().item()) == 0:
-        return None, 0.0, float("nan")
+        return losses, all_preds, all_labels
 
     rich_preds = predictions[rich_mask]
     rich_gene_ids = gene_ids[rich_mask]
-
-    losses = []
-    all_preds = []
-    all_labels = []
-
     for gid in torch.unique(rich_gene_ids):
         gid_mask = rich_gene_ids == gid
         preds = rich_preds[gid_mask]
@@ -222,7 +220,15 @@ def compute_rich_loss_and_metrics(
         losses.append(F.mse_loss(mean_pred, label))
         all_preds.append(float(mean_pred.detach().cpu().item()))
         all_labels.append(float(label.detach().cpu().item()))
+    return losses, all_preds, all_labels
 
+
+def compute_rich_loss_and_metrics(
+    predictions: torch.Tensor,
+    batch,
+    label_tensor: torch.Tensor,
+) -> tuple[Optional[torch.Tensor], float, float]:
+    losses, all_preds, all_labels = _rich_gene_terms(predictions, batch, label_tensor)
     if not losses:
         return None, 0.0, float("nan")
 
@@ -231,22 +237,34 @@ def compute_rich_loss_and_metrics(
 
 
 def run_fsc_epoch(model, loader, label_tensor, device, optimizer=None) -> tuple[float, float]:
-    batch = next(iter(loader)).to(device)
-    if optimizer is None:
-        model.eval()
-        with torch.no_grad():
+    """One pass over every batch of ``loader`` (training when ``optimizer`` is given, one step per batch). Returns the
+    gene-weighted mean loss and the R2 over all genes seen in the epoch."""
+    training = optimizer is not None
+    model.train(training)
+    total_loss_sum = 0.0
+    gene_count = 0
+    epoch_preds: list[float] = []
+    epoch_labels: list[float] = []
+    for batch in loader:
+        batch = batch.to(device)
+        with torch.set_grad_enabled(training):
+            if training:
+                optimizer.zero_grad()
             predictions = model(batch.x, batch.edge_index)
-            _, avg_loss, r2 = compute_rich_loss_and_metrics(predictions, batch, label_tensor)
-        return avg_loss, r2
-
-    model.train()
-    optimizer.zero_grad()
-    predictions = model(batch.x, batch.edge_index)
-    total_loss, avg_loss, r2 = compute_rich_loss_and_metrics(predictions, batch, label_tensor)
-    if total_loss is not None:
-        total_loss.backward()
-        optimizer.step()
-    return avg_loss, r2
+            losses, preds, labels = _rich_gene_terms(predictions, batch, label_tensor)
+            if not losses:
+                continue
+            batch_loss = torch.stack(losses).mean()
+            if training:
+                batch_loss.backward()
+                optimizer.step()
+        total_loss_sum += float(batch_loss.detach().cpu().item()) * len(losses)
+        gene_count += len(losses)
+        epoch_preds.extend(preds)
+        epoch_labels.extend(labels)
+    if gene_count == 0:
+        return 0.0, float("nan")
+    return total_loss_sum / gene_count, safe_r2(epoch_labels, epoch_preds)
 
 
 def predict_cell_gene_matrix(

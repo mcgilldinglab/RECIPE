@@ -161,6 +161,7 @@ def run_ppi_refinement(
     target_col: str | None = None,
     pause_col: str | None = None,
     use_pause: bool = True,
+    allow_full_pickle: bool = False,
 ) -> dict[str, Any]:
     """Module C: score every protein pair with the edge classifier and refine the input network.
 
@@ -206,7 +207,7 @@ def run_ppi_refinement(
     if checkpoint is None or not checkpoint.exists():
         raise FileNotFoundError("A trained bulk checkpoint is required before running module C.")
 
-    model = load_model_state(model, checkpoint, device=device)
+    model = load_model_state(model, checkpoint, device=device, allow_full_pickle=allow_full_pickle)
     bulk_checkpoint_load = {
         k: v for k, v in (getattr(model, "_recipe_load_report", None) or {}).items() if k != "recipe_metadata"
     }
@@ -227,6 +228,7 @@ def run_ppi_refinement(
             checkpoint_path=edge_checkpoint,
             embedding_dim=int(node_embeddings.size(1)),
             device=device,
+            allow_full_pickle=allow_full_pickle,
         )
         edge_summary["source"] = "checkpoint"
         edge_summary["bulk_match"] = check_edge_classifier_bulk_match(edge_summary, bulk_fingerprint, edge_checkpoint)

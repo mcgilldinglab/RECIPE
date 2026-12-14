@@ -83,6 +83,28 @@ def _scale_values(
     raise ValueError(f"Unsupported scale method: {method}")
 
 
+def rescale_target_with_train_median(
+    raw_target: np.ndarray, train_idx: np.ndarray, scale_method: str = "log_median"
+) -> tuple[torch.Tensor, dict[str, Any]]:
+    """Target scaling log2(y / m + 1) with m = median of y over the training nodes only (opt-in for L3)."""
+    if scale_method != "log_median":
+        raise ValueError("target_median_from_train is only defined for scale_method='log_median'.")
+    raw = np.asarray(raw_target, dtype=np.float64).reshape(-1)
+    train_values = raw[np.asarray(train_idx, dtype=np.int64)]
+    train_values = train_values[np.isfinite(train_values)]
+    if train_values.size == 0:
+        raise ValueError("No finite training targets to compute the scaling median from.")
+    denom = float(np.median(train_values))
+    if np.isclose(denom, 0.0):
+        denom = 1.0
+    scaled = np.log2(raw / denom + 1.0).astype(np.float32).reshape(-1, 1)
+    return torch.tensor(scaled, dtype=torch.float32), {
+        "method": "log_median",
+        "reference_median": denom,
+        "reference_rows": "train",
+    }
+
+
 def inverse_scale_values(values: np.ndarray, scaling: dict[str, Any]) -> np.ndarray:
     """Map values from the model (scaled) space back to the original space of a column (inverse of _scale_values)."""
     values = np.asarray(values, dtype=np.float64)

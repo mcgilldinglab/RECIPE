@@ -40,6 +40,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-epochs", type=int, default=3000)
     parser.add_argument("--patience", type=int, default=200)
     parser.add_argument("--learning-rate", type=float, default=7e-2)
+    parser.add_argument(
+        "--target-median-from-train",
+        action="store_true",
+        help="Compute the median of the target scaling log2(y / median + 1) over the training nodes only. Default: over "
+        "all rows of the reference table (includes test rows; a minor leak, kept as default so the bundled checkpoints "
+        "reproduce).",
+    )
+    parser.add_argument(
+        "--allow-full-pickle",
+        action="store_true",
+        help="Allow unpickling a checkpoint outside the bundled models directory that stores a whole Python object "
+        "(weights_only=False can run arbitrary code; use only for trusted files).",
+    )
     return parser
 
 
@@ -68,6 +81,8 @@ def main() -> None:
         max_epochs=args.max_epochs,
         patience=args.patience,
         learning_rate=args.learning_rate,
+        target_median_from_train=args.target_median_from_train,
+        allow_full_pickle=args.allow_full_pickle,
     )
     print(json.dumps(json_sanitize(summary), indent=2, ensure_ascii=False, allow_nan=False))
 

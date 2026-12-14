@@ -10,7 +10,7 @@ Packaged module entry points:
 - `scripts/run_module_b.py`: module B, bulk unknown protein inference.
 - `scripts/run_module_c.py`: module C, self-supervised PPI refinement.
 - `scripts/run_module_d.py`: module D; choose `--assay scriboseq` for scRibo-seq input or `--assay scrnaseq` for scRNA-seq input. Use `--scriboseq-reproduction-preset seed7_npcs20_k7_all_labeled` for the archived scRibo-seq seed7/k7/npcs20 run, or `--scrnaseq-reproduction-preset phase3_c10_svec_test_scatter` for archived scRNA-seq C10/SVEC phase3 scatter plots.
-- `scripts/run_recipe.py`: combined multi-module runner.
+- `scripts/run_recipe.py`: combined multi-module runner; Module D runs the single-cell model v2 by default (`--scriboseq-model legacy` for the first-release workflow).
 
 Data construction entry points:
 
@@ -19,9 +19,9 @@ Data construction entry points:
 - `scripts/compute_pausing.py`: compute per-position pausing scores from CDS annotations and BAM files, then summarize high-pause counts.
 - `scripts/build_bulk_features.py`: export bulk feature tables.
 - `scripts/build_coexpression.py`: rebuild a coexpression matrix.
-- `scripts/build_single_cell_inputs.py`: normalize the single-cell expression matrix.
+- `scripts/build_single_cell_inputs.py`: CPM-normalise the single-cell expression matrix into `data/single_cell/expression_cpm.csv` (never overwrites the bundled `expression_normalized.csv`, which uses the original normalisation of the legacy model; `--overwrite` replaces an existing, different output).
 - `scripts/build_training_splits.py`: export fixed train/validation/test CSV files into `data/splits/`.
-- `scripts/build_all_data.py`: run lightweight data-build steps; pass `--rebuild-aliases` only when source data should be relinked.
+- `scripts/build_all_data.py`: run lightweight data-build steps; pass `--rebuild-aliases` only when source data should be relinked. The single-cell CPM matrix goes to `data/single_cell/expression_cpm.csv` (`--cpm-output-csv`, `--overwrite`).
 
 Benchmark wrappers:
 

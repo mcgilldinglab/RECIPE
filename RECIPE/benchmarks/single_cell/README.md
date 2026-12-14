@@ -53,8 +53,17 @@ genes. `run_single_cell_baselines.py` replaces both.
 
 ## scTranslator
 
-`prepare_single_cell_sctranslator_data.py` and `run_sctranslator_chunked_inference.py` still use the split of `benchmark_utils.py`;
-they must be given RECIPE's split before scTranslator is compared with RECIPE.
+`prepare_single_cell_sctranslator_data.py --split-csv ../../data/splits/single_cell_split_rs<seed>.csv` uses RECIPE's unified
+gene split: its training genes are exported for fine-tuning and its test genes as the held-out chunks (validation genes are not
+used). Without `--split-csv` the script keeps the first-release split of `benchmark_utils.py` (`--seed`, `--gene-test-size`), whose
+test genes are not RECIPE's; use `--split-csv` whenever scTranslator is compared with RECIPE. The cells are split by
+`--cell-test-size` and `--seed` in both cases.
+
+`run_sctranslator_chunked_inference.py` scores the two chunk groups separately. The headline metrics of `summary_metrics.json`
+(`count`, `r2`, `pearson_r`, `spearman_r`, `cosine_similarity`) are computed on the test-gene chunks (`X_testcell_testgene_*`)
+only; the training-gene chunks (`X_testcell_traingene_*`), whose targets were used for fine-tuning, are reported separately under
+`train_gene_metrics`. Earlier versions pooled both groups into one headline number. `chunk_metrics.csv` and
+`combined_gene_means.csv` carry a `gene_group` column.
 
 ## Export scTranslator Inputs
 
@@ -65,6 +74,7 @@ python prepare_single_cell_sctranslator_data.py \
   --bulk-table-csv /path/to/human_reference.csv \
   --protein-column NC3 \
   --seed 12 \
+  --split-csv ../../data/splits/single_cell_split_rs12.csv \
   --export-test-train-gene-chunks \
   --export-test-test-gene-chunks \
   --output-dir outputs/benchmarks/sctranslator_inputs
@@ -82,10 +92,11 @@ python run_sctranslator_chunked_inference.py \
   --data-dir outputs/benchmarks/sctranslator_inputs \
   --seed 12 \
   --device cuda:0 \
+  --allow-full-pickle \
   --output-dir outputs/benchmarks/sctranslator
 ```
 
-Use `--base-checkpoint` when the fine-tuned checkpoint contains only a state dictionary, as produced by the upstream fine-tuning script. It is not needed for a checkpoint containing a complete PyTorch model.
+Use `--base-checkpoint` when the fine-tuned checkpoint contains only a state dictionary, as produced by the upstream fine-tuning script. It is not needed for a checkpoint containing a complete PyTorch model. scTranslator checkpoints that store a complete model are pickled Python objects; loading them requires `--allow-full-pickle`, because unpickling can run arbitrary code (pass it only for files you trust).
 
 The upstream fine-tuning command used in the local benchmark was:
 
