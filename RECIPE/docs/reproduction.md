@@ -428,7 +428,7 @@ Checkpoints are loaded as plain tensors (`weights_only=True`). A checkpoint that
 
 ## Fixed Split Files
 
-Train/validation/test split files are included under `data/splits/`. The data preparation section above shows the regeneration command. Pass these files with `--split-csv` for bulk modules, `--phase0-split-csv`, `--phase1-split-csv`, and `--phase2-split-csv` for Module D, or the matching split arguments in `run_recipe.py`. If a split file is not provided, the runners fall back to generating the train/validation/test partitions from the seed value.
+Train/validation/test split files are included under `data/splits/`. The data preparation section above shows the regeneration command. Pass these files with `--split-csv` for bulk modules (`--bulk-unknown-split-csv` and `--bulk-known-split-csv` in `run_recipe.py`). For Module D scRibo-seq model v2 (the default), pass one gene split with `--split-csv` in `run_module_d.py` or `--single-cell-split-csv` in `run_recipe.py`; it is used by every phase (default `data/splits/single_cell_split_rs42.csv`). `--phase0-split-csv`, `--phase1-split-csv` and `--phase2-split-csv` apply only to the legacy workflow and need `--scriboseq-model legacy` (`run_recipe.py` stops with an error if they are given for v2). For Module D scRNA-seq, pass the protein split with `--scrnaseq-protein-split-csv`. If a split file is not provided, the runners fall back to generating the train/validation/test partitions from the seed value.
 
 ## Custom Bulk Columns
 
